@@ -1,0 +1,23 @@
+{
+  "case": 3,
+  "description": "Test oracle cho Case 3 (du lieu dat sai thu muc). 3 file: 1 file co noi dung LEGAL nhung dat trong thu muc hr/ (loi cay co y), 2 file con lai dat dung thu muc (negative control) - dam bao co che khong flag nham file dung.",
+  "files": [
+    {
+      "path": "hr/chinh-sach-that-ra-la-luat.md",
+      "issue_type": "department_mismatch",
+      "path_department": "hr",
+      "expected_content_department": "legal",
+      "expected_detection": "app.dir_mismatch.check_department_mismatch() phai flag file nay - content_department (legal) khac path_department (hr)"
+    },
+    {
+      "path": "hr/dung-thu-muc.md",
+      "issue_type": "none",
+      "expected_detection": "KHONG duoc flag - noi dung hr khop dung thu muc hr"
+    },
+    {
+      "path": "finance/dung-thu-muc.md",
+      "issue_type": "none",
+      "expected_detection": "KHONG duoc flag - noi dung finance khop dung thu muc finance"
+    }
+  ]
+}

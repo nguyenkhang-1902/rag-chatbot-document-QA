@@ -1,0 +1,7 @@
+# Dependency CHI danh cho SINH LAI fixture test chat luong du lieu
+# (scripts/quality_fixtures/generate_case6_fixtures.py). Cac dependency de
+# VERIFY/chay pipeline that (pdfplumber, pytesseract, pillow) da chuyen sang
+# requirements/base.txt vi app/pdf_loader.py (production code) dung truc tiep -
+# khong con la dependency "chi danh cho test" nua.
+
+reportlab>=4.0,<5.0

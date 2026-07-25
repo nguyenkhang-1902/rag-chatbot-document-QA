@@ -27,21 +27,21 @@ def test_ui_service_points_to_api_service():
 
 
 def test_dockerfile_api_installs_slim_api_requirements():
-    with open("Dockerfile.api", encoding="utf-8") as f:
+    with open("docker/Dockerfile.api", encoding="utf-8") as f:
         content = f.read()
-    assert "requirements-api.txt" in content
-    assert "COPY requirements.txt" not in content
-    assert "-r requirements.txt" not in content
+    assert "requirements/api.txt" in content
+    assert "COPY requirements/base.txt" not in content
+    assert "-r base.txt" not in content
 
 
 def test_dockerfile_ui_installs_slim_ui_requirements_only():
-    with open("Dockerfile.ui", encoding="utf-8") as f:
+    with open("docker/Dockerfile.ui", encoding="utf-8") as f:
         content = f.read()
-    assert "requirements-ui.txt" in content
-    assert "COPY requirements.txt" not in content
-    assert "-r requirements.txt" not in content
+    assert "requirements/ui.txt" in content
+    assert "COPY requirements/base.txt" not in content
+    assert "-r base.txt" not in content
 
-    with open("requirements-ui.txt", encoding="utf-8") as f:
+    with open("requirements/ui.txt", encoding="utf-8") as f:
         ui_reqs = f.read()
     assert "torch" not in ui_reqs
     assert "chromadb" not in ui_reqs

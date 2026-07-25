@@ -1,9 +1,18 @@
+import hashlib
+import json
 import os
 import sys
 
-from langchain_community.document_loaders import TextLoader, Docx2txtLoader, PyPDFLoader
+from langchain_community.document_loaders import TextLoader, Docx2txtLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+from app.dedup import append_dedup_log, find_exact_duplicates, find_semantic_duplicates
+from app.dir_mismatch import append_department_flags, find_department_mismatches
+from app.ingestion_log import append_ingestion_log_entry, build_log_entry, check_coverage
+from app.metadata_schema import build_metadata
+from app.pdf_loader import load_pdf
+from app.text_cleaner import detect_boilerplate_lines, normalize_whitespace, strip_boilerplate
+from app.title_mismatch import append_title_mismatch_flags, find_title_content_mismatches
 from app.vectorstore import get_vectorstore
 
 def _load_md(path: str):
@@ -13,13 +22,18 @@ def _load_docx(path: str):
     return Docx2txtLoader(path).load()
 
 def _load_pdf(path: str):
-    return PyPDFLoader(path).load()
+    """Dung app.pdf_loader thay PyPDFLoader mac dinh - xu ly them PDF nhieu
+    cot (doc dung thu tu qua detect + reorder theo cot) va PDF scan anh
+    (fallback OCR) - xem docs/engineering/reports/case-studies/
+    case-06-dinh-dang-kem-cho-llm.md."""
+    return load_pdf(path)
 
 LOADER_REGISTRY = {".md": _load_md, ".docx": _load_docx, ".pdf": _load_pdf}
 
 def load_documents(root_dir: str) -> list:
-    """Đọc đệ quy mọi file .md/.docx/.pdf trong root_dir, gắn metadata source =
-    đường dẫn tương đối để phục vụ trích dẫn."""
+    """Đọc đệ quy mọi file .md/.docx/.pdf trong root_dir, gắn đầy đủ schema
+    metadata bắt buộc (source, department, subpath, updated_at, ingested_at
+    - xem app.metadata_schema, Case 02/05) cho mỗi Document."""
     documents = []
     for dirpath, _, filenames in os.walk(root_dir):
         for filename in sorted(filenames):
@@ -29,8 +43,9 @@ def load_documents(root_dir: str) -> list:
                 continue
             file_path = os.path.join(dirpath, filename)
             rel_path = os.path.relpath(file_path, root_dir).replace(os.sep, "/")
+            file_metadata = build_metadata(rel_path, file_path)
             for doc in loader_fn(file_path):
-                doc.metadata["source"] = rel_path
+                doc.metadata.update(file_metadata)
                 documents.append(doc)
     return documents
 
@@ -39,15 +54,247 @@ def split_documents(documents: list, chunk_size: int = 800, chunk_overlap: int =
     splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
     return splitter.split_documents(documents)
 
-def ingest(root_dir: str) -> dict:
-    """CLI entrypoint: load -> split -> upsert vào Chroma."""
-    documents = load_documents(root_dir)
+def _file_hash(path: str) -> str:
+    """SHA-256 nội dung file - dùng để phát hiện file có thật sự đổi nội dung
+    hay không (khác mtime: mtime đổi khi copy/touch dù nội dung y hệt)."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        digest.update(f.read())
+    return digest.hexdigest()
+
+def _scan_supported_files(root_dir: str) -> dict:
+    """Quét đệ quy root_dir, trả về {rel_path: (file_path, ext)} cho mọi file
+    có loader hỗ trợ (.md/.docx/.pdf)."""
+    found = {}
+    for dirpath, _, filenames in os.walk(root_dir):
+        for filename in sorted(filenames):
+            ext = os.path.splitext(filename)[1].lower()
+            if ext not in LOADER_REGISTRY:
+                continue
+            file_path = os.path.join(dirpath, filename)
+            rel_path = os.path.relpath(file_path, root_dir).replace(os.sep, "/")
+            found[rel_path] = (file_path, ext)
+    return found
+
+def _load_manifest(manifest_path: str) -> dict:
+    if os.path.isfile(manifest_path):
+        with open(manifest_path, encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+def _save_manifest(manifest_path: str, manifest: dict) -> None:
+    parent = os.path.dirname(manifest_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+
+def _delete_chunks_for_source(store, rel_path: str) -> int:
+    """Xoá toàn bộ chunk trong Chroma ứng với 1 rel_path (source metadata).
+    Trả về số chunk đã xoá."""
+    existing = store.get(where={"source": rel_path})
+    ids = existing.get("ids") or []
+    if ids:
+        store.delete(ids=ids)
+    return len(ids)
+
+def ingest(
+    root_dir: str,
+    manifest_path: str | None = None,
+    force: bool = False,
+    dedup_log_path: str | None = None,
+    dept_flag_path: str | None = None,
+    title_flag_path: str | None = None,
+    ingestion_log_path: str | None = None,
+) -> dict:
+    """CLI entrypoint: chỉ (re)load file MỚI hoặc ĐÃ ĐỔI nội dung (so hash
+    SHA-256 với lần ingest trước, lưu trong manifest_path) - file không đổi
+    thì bỏ qua, không đọc/embed lại. File đã đổi thì xoá chunk cũ (theo
+    metadata source) trước khi ingest bản mới, tránh chunk cũ còn sót lại
+    lẫn với chunk mới.
+
+    force=True: bỏ qua manifest, coi mọi file là mới - dùng khi cần rebuild
+    lại toàn bộ index (vd đổi chunk_size/embedding model).
+
+    Sau khi split thành chunk, loại bỏ chunk trùng (2 tầng) trước khi embed:
+    (1) trùng 100% nội dung (hash) với 1 chunk đã có từ source khác, (2)
+    trùng ngữ nghĩa (diễn đạt lại, chữ khác nhưng cosine similarity giữa
+    embedding > 0.97) - tầng 2 dùng lại chính embedding phải tính để ingest,
+    không gọi LLM. Cả 2 tầng đều xử lý TỰ ĐỘNG (không chỉ flag cho người
+    review) vì đây là quyết định chắc chắn, không có vùng xám như Case
+    3/11. Log các chunk bị loại vào dedup_log_path (mặc định
+    "<root_dir>/.dedup_log.json").
+
+    Sau khi load xong tài liệu mới/đổi, so department suy từ nội dung
+    (app.dept_classifier, dựa trên bộ từ khoá, không dùng LLM) với
+    department suy từ thư mục cha (path) - lệch thì CẢNH BÁO (soft gate,
+    KHÔNG chặn ingest, KHÔNG tự re-route file) và ghi vào dept_flag_path
+    (mặc định "<root_dir>/.dept_mismatch_flags.json") để người dùng xem
+    lại, dùng chung nguyên tắc "hash không đổi thì không cảnh báo lại" đã
+    chốt ở case 03.
+
+    Tương tự, so tiêu đề H1 của mỗi file với chính nội dung thân bài của nó
+    (app.title_mismatch, cũng bộ từ khoá thuần, không LLM) - bắt được cả
+    trường hợp tên/tiêu đề đúng department nhưng sai TOPIC bên trong (case
+    dept_classifier không bắt được vì cùng department). Cũng soft gate,
+    ghi vào title_flag_path (mặc định "<root_dir>/.title_mismatch_flags.json").
+
+    Trước các bước trên, mỗi Document được: (a) gắn schema metadata bắt
+    buộc suy từ filesystem - source/department/subpath/updated_at/
+    ingested_at (app.metadata_schema, Case 02 + Case 05 - subpath tách
+    riêng khỏi department để không vỡ khi thư mục lồng sâu hơn 1 cấp);
+    (b) rule-based clean nội dung - chuẩn hoá whitespace + xoá các dòng
+    boilerplate lặp lại giống hệt nhau ở nhiều file khác nhau trong đợt
+    ingest (app.text_cleaner, Case 01).
+
+    File nào load lỗi (corrupt, parse error) KHÔNG làm crash cả đợt ingest
+    - được bắt riêng, ghi vào "failures" của ingestion log
+    (ingestion_log_path, mặc định "<root_dir>/.ingestion_log.jsonl", JSONL -
+    mỗi dòng 1 lần chạy ingest) và KHÔNG được đánh dấu vào manifest, để lần
+    ingest sau tự động thử lại. Mỗi lần chạy cũng ghi kèm coverage check
+    (app.ingestion_log.check_coverage) - so toàn bộ file thực tế trên đĩa
+    (kể cả định dạng không hỗ trợ) với manifest, tránh "không tự biết
+    thiếu" khi 1 file bị bỏ sót âm thầm.
+
+    Quyết định thiết kế: xem docs/engineering/reports/case-studies/
+    case-04-volume-lon.md (2026-07-23) - incremental ingest là hạ tầng
+    chung, không riêng 1 case (dùng chung với case-09-du-lieu-cu.md).
+    Dedup: xem case-08-trung-lap.md. Department mismatch: xem
+    case-03-sai-thu-muc.md. Title/content mismatch: xem
+    case-10-filename-content-khong-khop.md. Rác/boilerplate: xem
+    case-01-du-lieu-rac.md. Metadata schema: xem case-02-thieu-metadata.md,
+    case-05-thu-muc-long-sau.md. Ingestion log/coverage: xem
+    case-07-tai-lieu-thieu-sai-loi.md."""
+    manifest_path = manifest_path or os.path.join(root_dir, ".ingest_manifest.json")
+    dedup_log_path = dedup_log_path or os.path.join(root_dir, ".dedup_log.json")
+    dept_flag_path = dept_flag_path or os.path.join(root_dir, ".dept_mismatch_flags.json")
+    title_flag_path = title_flag_path or os.path.join(root_dir, ".title_mismatch_flags.json")
+    ingestion_log_path = ingestion_log_path or os.path.join(root_dir, ".ingestion_log.jsonl")
+    manifest = {} if force else _load_manifest(manifest_path)
+    current_files = _scan_supported_files(root_dir)
+
+    hashes = {rel_path: _file_hash(file_path) for rel_path, (file_path, _ext) in current_files.items()}
+    new_paths = [p for p in current_files if p not in manifest]
+    changed_paths = [
+        p for p in current_files
+        if p in manifest and manifest[p].get("hash") != hashes[p]
+    ]
+    unchanged_paths = [p for p in current_files if p not in new_paths and p not in changed_paths]
+    removed_paths = [p for p in manifest if p not in current_files]
+    to_process = new_paths + changed_paths
+
+    store = get_vectorstore()
+
+    for rel_path in changed_paths + removed_paths:
+        _delete_chunks_for_source(store, rel_path)
+
+    documents = []
+    failures = []
+    for rel_path in to_process:
+        file_path, ext = current_files[rel_path]
+        loader_fn = LOADER_REGISTRY[ext]
+        try:
+            loaded_docs = loader_fn(file_path)
+            file_metadata = build_metadata(rel_path, file_path)
+        except Exception as exc:  # noqa: BLE001 - co y bat moi loi parse, khong de crash ca dot ingest
+            failures.append({"path": rel_path, "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        for doc in loaded_docs:
+            doc.metadata.update(file_metadata)
+            documents.append(doc)
+    failed_paths = {f["path"] for f in failures}
+
+    # Case 01: rule-based cleaning - normalize whitespace + xoa boilerplate
+    # (dong lap lai giong het nhau o nhieu file KHAC NHAU trong dot ingest
+    # nay, vd footer/disclaimer). Detect tren toan bo van ban da gop theo
+    # source, roi ap dung xoa cho TUNG Document rieng le (giu nguyen cau
+    # truc nhieu Document/1 source, vd PDF nhieu trang).
+    raw_text_by_source: dict[str, str] = {}
+    for doc in documents:
+        source = doc.metadata.get("source")
+        raw_text_by_source[source] = raw_text_by_source.get(source, "") + "\n" + doc.page_content
+    normalized_by_source = {s: normalize_whitespace(t) for s, t in raw_text_by_source.items()}
+    boilerplate_lines = detect_boilerplate_lines(normalized_by_source)
+    for doc in documents:
+        doc.page_content = normalize_whitespace(strip_boilerplate(doc.page_content, boilerplate_lines))
+
+    text_by_source: dict[str, str] = {}
+    for doc in documents:
+        source = doc.metadata.get("source")
+        text_by_source[source] = text_by_source.get(source, "") + "\n" + doc.page_content
+    dept_mismatches = find_department_mismatches(text_by_source)
+    if dept_mismatches:
+        append_department_flags(dept_mismatches, dept_flag_path)
+
+    title_mismatches = find_title_content_mismatches(text_by_source)
+    if title_mismatches:
+        append_title_mismatch_flags(title_mismatches, title_flag_path)
+
     chunks = split_documents(documents)
+    chunks, exact_dup_records = find_exact_duplicates(store, chunks)
+    chunks, semantic_dup_records = find_semantic_duplicates(store, chunks, store.embeddings)
+    duplicate_records = exact_dup_records + semantic_dup_records
+    if duplicate_records:
+        append_dedup_log(duplicate_records, dedup_log_path)
     if chunks:
-        get_vectorstore().add_documents(chunks)
-    return {"files_loaded": len(documents), "chunks_indexed": len(chunks)}
+        # Chroma tu choi metadata value la None (vd department=None cho file
+        # o root, hop le theo app/metadata_schema.py) - bo cac key None
+        # truoc khi ghi, giu nguyen y nghia "khong co field nay" thay vi
+        # "field = None".
+        for chunk in chunks:
+            chunk.metadata = {k: v for k, v in chunk.metadata.items() if v is not None}
+        store.add_documents(chunks)
+        # BM25 corpus (app/chain.py, dung cho hybrid search) cache toan bo
+        # chunk tai thoi diem build - phai bao invalidate sau khi them
+        # chunk moi, neu khong query tiep theo van dung index CU (thieu
+        # chunk vua ingest o nhanh BM25, du nhanh dense van thay binh
+        # thuong vi Chroma tu cap nhat). Import cuc bo (khong o dau file)
+        # de tranh import app.chain (va ca chuoi langchain_ollama) khi chi
+        # can chay ingest thuan tuy, khong dinh khoi dong ca chatbot.
+        from app.chain import refresh_bm25_corpus
+
+        refresh_bm25_corpus()
+
+    for rel_path in to_process:
+        if rel_path in failed_paths:
+            continue  # khong danh dau vao manifest - lan ingest sau tu dong thu lai
+        manifest[rel_path] = {"hash": hashes[rel_path]}
+    for rel_path in removed_paths:
+        del manifest[rel_path]
+    _save_manifest(manifest_path, manifest)
+
+    coverage = check_coverage(root_dir, manifest, LOADER_REGISTRY)
+
+    report = {
+        "files_loaded": len(to_process) - len(failures),
+        "chunks_indexed": len(chunks),
+        "files_new": len(new_paths),
+        "files_updated": len(changed_paths),
+        "files_skipped_unchanged": len(unchanged_paths),
+        "files_removed": len(removed_paths),
+        "chunks_deduplicated": len(duplicate_records),
+        "dept_mismatches_flagged": len(dept_mismatches),
+        "title_mismatches_flagged": len(title_mismatches),
+        "boilerplate_lines_removed": len(boilerplate_lines),
+        "files_failed": len(failures),
+        "unsupported_format_files": len(coverage["unsupported_format"]),
+    }
+    append_ingestion_log_entry(build_log_entry(report, failures), ingestion_log_path)
+    return report
 
 if __name__ == "__main__":
     root = sys.argv[1] if len(sys.argv) > 1 else "data/raw"
-    report = ingest(root)
-    print(f"Đã load {report['files_loaded']} tài liệu, index {report['chunks_indexed']} chunk vào Chroma.")
+    force = "--force" in sys.argv[2:]
+    report = ingest(root, force=force)
+    print(
+        f"Đã load {report['files_loaded']} tài liệu "
+        f"(mới: {report['files_new']}, đổi: {report['files_updated']}, "
+        f"bỏ qua vì không đổi: {report['files_skipped_unchanged']}, "
+        f"đã xoá vì không còn file: {report['files_removed']}), "
+        f"index {report['chunks_indexed']} chunk vào Chroma "
+        f"(bỏ qua {report['chunks_deduplicated']} chunk trùng lặp nội dung, "
+        f"cảnh báo {report['dept_mismatches_flagged']} file có thể sai thư mục, "
+        f"cảnh báo {report['title_mismatches_flagged']} file tiêu đề không khớp nội dung, "
+        f"lỗi parse {report['files_failed']} file, "
+        f"{report['unsupported_format_files']} file định dạng không hỗ trợ)."
+    )

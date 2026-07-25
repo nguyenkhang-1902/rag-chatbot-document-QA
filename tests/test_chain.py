@@ -1,9 +1,46 @@
 from unittest.mock import patch
+import pytest
+from langchain_chroma import Chroma
 from langchain_core.runnables import RunnableLambda
 from langchain_community.llms.fake import FakeListLLM
 from langchain_core.documents import Document
 
-from app.chain import format_docs, build_chain, answer
+import app.chain as chain_module
+from app.chain import (
+    answer,
+    build_chain,
+    format_docs,
+    get_retriever,
+    refresh_bm25_corpus,
+    stream_answer,
+)
+from app.config import settings
+
+
+@pytest.fixture(autouse=True)
+def _reset_chain_module_caches(monkeypatch):
+    """Moi test bat dau/ket thuc voi BM25 corpus cache, semantic cache va
+    reranker cache rong - tranh 1 test ro ri state sang test khac qua bien
+    module-level (_bm25_corpus_cache, _semantic_cache_holder,
+    _reranker_cache).
+
+    Ep settings.use_reranker=False mac dinh cho MOI test (bat ke .env cua
+    may dang chay dang de gi - phat hien 2026-07-25: sau khi bat
+    USE_RERANKER=true trong .env de dung that, 6 test trong file nay bat dau
+    fail vi tu nhien di qua nhanh reranker that (can torch that, khong co
+    trong sandbox verify) ma khong test nao chu dinh test dieu do. Test
+    KHONG duoc phep phu thuoc .env cua nguoi chay - test nao muon test
+    reranker=True phai tu monkeypatch rieng (da co san o cac test lien quan
+    Reranker/get_retriever_applies_reranker...), monkeypatch trong test se
+    override dung gia tri nay vi cung 1 monkeypatch fixture instance."""
+    monkeypatch.setattr(settings, "use_reranker", False)
+    chain_module._bm25_corpus_cache["corpus"] = None
+    chain_module._semantic_cache_holder["cache"] = None
+    chain_module.reset_reranker_cache()
+    yield
+    chain_module._bm25_corpus_cache["corpus"] = None
+    chain_module._semantic_cache_holder["cache"] = None
+    chain_module.reset_reranker_cache()
 
 def test_format_docs_includes_source_prefix():
     docs = [Document(page_content="12 ngày/năm", metadata={"source": "hr/leave.md"})]
@@ -33,6 +70,13 @@ def test_answer_returns_sorted_unique_sources(monkeypatch):
         def as_retriever(self, search_kwargs=None):
             return RunnableLambda(lambda q: fake_docs)
 
+        def get(self, include=None):
+            # Store rong (khong co chunk nao) - build_bm25_corpus() se tra
+            # ve corpus.bm25=None, get_retriever() tu dong fallback ve
+            # as_retriever() (dense-only) ben tren, dung nhu Chroma that
+            # khi collection rong.
+            return {"documents": [], "metadatas": []}
+
     monkeypatch.setattr("app.chain.get_vectorstore", lambda: FakeStore())
     monkeypatch.setattr("app.chain.get_llm", lambda: FakeListLLM(responses=["Trả lời mẫu."]))
 
@@ -41,12 +85,263 @@ def test_answer_returns_sorted_unique_sources(monkeypatch):
     assert result["answer"] == "Trả lời mẫu."
     assert result["sources"] == ["hr/leave.md", "legal/nda.md"]
 
+class _ZeroSignalEmbeddings:
+    """Embedding gia tra ve CUNG 1 vector cho MOI text (giong
+    _ConstantEmbeddings trong test_hybrid_retriever.py) - dense retrieval
+    hoan toan khong phan biet duoc gi. Dung de chung minh get_retriever()
+    dua vao nhanh BM25 (that) de tim dung tai lieu chua tu khoa hiem."""
+
+    def embed_documents(self, texts):
+        return [[1.0, 0.0, 0.0] for _ in texts]
+
+    def embed_query(self, text):
+        return [1.0, 0.0, 0.0]
+
+
+def _store_with_docs(tmp_path, texts_and_sources, embeddings=None):
+    store = Chroma(
+        collection_name="chain_hybrid_test",
+        embedding_function=embeddings or _ZeroSignalEmbeddings(),
+        persist_directory=str(tmp_path / "chroma_db"),
+    )
+    texts, sources = zip(*texts_and_sources)
+    metadatas = [{"source": s, "content_hash": f"hash-{i}"} for i, s in enumerate(sources)]
+    store.add_texts(list(texts), metadatas=metadatas)
+    return store
+
+
+def test_get_retriever_uses_hybrid_search_to_find_rare_keyword(tmp_path):
+    store = _store_with_docs(
+        tmp_path,
+        [
+            ("Quy trình duyệt chi phí công tác hàng tháng", "b.md"),
+            ("Chính sách nghỉ phép năm 12 ngày", "c.md"),
+            ("Hoá đơn số MSHD-88214 đã thanh toán đủ", "a.md"),
+        ],
+    )
+    retriever = get_retriever(store)
+
+    results = retriever.invoke("MSHD-88214")
+
+    assert any("MSHD-88214" in doc.page_content for doc in results)
+
+
+def test_get_retriever_falls_back_to_dense_only_when_hybrid_disabled(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "use_hybrid_search", False)
+    store = _store_with_docs(
+        tmp_path,
+        [
+            ("Quy trình duyệt chi phí công tác hàng tháng", "b.md"),
+            ("Hoá đơn số MSHD-88214 đã thanh toán đủ", "a.md"),
+        ],
+    )
+    retriever = get_retriever(store)
+
+    # Hybrid tat -> dua vao dense (embedding gia, khong phan biet duoc) ->
+    # KHONG con dam bao tim dung tai lieu chua tu khoa hiem nua, khac han
+    # test truoc (hybrid bat). Chi kiem tra retriever van chay duoc, tra
+    # ve dung so luong ung vien mong doi - khong assert noi dung cu the.
+    results = retriever.invoke("MSHD-88214")
+
+    assert len(results) == 2  # store chi co 2 doc, khong du de dat retriever_top_k=4
+
+
+def test_get_retriever_applies_reranker_when_enabled(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "use_reranker", True)
+
+    class _FakeReranker:
+        def __init__(self, model_name=None):
+            pass
+
+        def rerank(self, query, documents, top_k):
+            # Danh dau ro rang reranker DA duoc goi (dao nguoc thu tu) de
+            # phan biet voi ket qua hybrid_search goc.
+            return list(reversed(documents))[:top_k]
+
+    monkeypatch.setattr(chain_module, "Reranker", _FakeReranker)
+
+    store = _store_with_docs(
+        tmp_path,
+        [
+            ("Quy trình duyệt chi phí công tác hàng tháng", "b.md"),
+            ("Hoá đơn số MSHD-88214 đã thanh toán đủ", "a.md"),
+        ],
+    )
+    retriever = get_retriever(store)
+    hybrid_only = chain_module.hybrid_search(
+        store, chain_module._get_or_build_bm25_corpus(store), "chi phí", k=settings.hybrid_fetch_k
+    )
+
+    results = retriever.invoke("chi phí")
+
+    assert [d.metadata["source"] for d in results] == [
+        d.metadata["source"] for d in list(reversed(hybrid_only))[: settings.retriever_top_k]
+    ]
+
+
+def test_get_retriever_reuses_cached_reranker_instance_across_calls(tmp_path, monkeypatch):
+    """Cung loi da tung fix cho get_vectorstore()/get_embeddings() (native
+    crash tren Windows do tai lai BGE-m3 moi request): Reranker (CrossEncoder,
+    cung nang) khong duoc tao MOI moi lan goi get_retriever(), phai dung
+    chung 1 instance qua cac request khac nhau trong cung 1 process."""
+    monkeypatch.setattr(settings, "use_reranker", True)
+
+    build_count = {"n": 0}
+
+    class _FakeReranker:
+        def __init__(self, model_name=None):
+            build_count["n"] += 1
+
+        def rerank(self, query, documents, top_k):
+            return documents[:top_k]
+
+    monkeypatch.setattr(chain_module, "Reranker", _FakeReranker)
+
+    store = _store_with_docs(tmp_path, [("nội dung A", "a.md"), ("nội dung B", "b.md")])
+
+    get_retriever(store).invoke("a")
+    get_retriever(store).invoke("b")
+    get_retriever(store).invoke("c")
+
+    assert build_count["n"] == 1, "Reranker phai duoc tao 1 lan duy nhat, khong phai moi lan goi get_retriever()"
+
+
+def test_reset_reranker_cache_forces_rebuild_on_next_call(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "use_reranker", True)
+
+    build_count = {"n": 0}
+
+    class _FakeReranker:
+        def __init__(self, model_name=None):
+            build_count["n"] += 1
+
+        def rerank(self, query, documents, top_k):
+            return documents[:top_k]
+
+    monkeypatch.setattr(chain_module, "Reranker", _FakeReranker)
+
+    store = _store_with_docs(tmp_path, [("nội dung A", "a.md")])
+    get_retriever(store).invoke("a")
+    chain_module.reset_reranker_cache()
+    get_retriever(store).invoke("a")
+
+    assert build_count["n"] == 2
+
+
+def test_refresh_bm25_corpus_forces_rebuild_on_next_retriever_call(tmp_path):
+    store = _store_with_docs(tmp_path, [("nội dung A", "a.md")])
+    get_retriever(store)  # build lan 1, luu vao cache
+    assert chain_module._bm25_corpus_cache["corpus"] is not None
+
+    refresh_bm25_corpus()
+
+    assert chain_module._bm25_corpus_cache["corpus"] is None
+
+
+class _CacheFixedVectors:
+    """Embedding gia CO SAN vector cho tung cau hoi - biet truoc chinh xac
+    cosine similarity giua cau goc va cau paraphrase (0.98 > threshold
+    mac dinh 0.95 -> phai HIT cache)."""
+
+    _MAP = {
+        "nghỉ phép bao nhiêu ngày một năm": [1.0, 0.0, 0.0],
+        "cho tôi biết số ngày nghỉ phép mỗi năm": [0.98, 0.19899, 0.0],
+    }
+
+    def embed_documents(self, texts):
+        return [[0.0, 0.0, 1.0] for _ in texts]
+
+    def embed_query(self, text):
+        return self._MAP[text]
+
+
+def test_answer_semantic_cache_hit_skips_second_llm_call(tmp_path, monkeypatch):
+    store = Chroma(
+        collection_name="chain_cache_test",
+        embedding_function=_CacheFixedVectors(),
+        persist_directory=str(tmp_path / "chroma_db"),
+    )
+    store.add_texts(["nội dung bất kỳ"], metadatas=[{"source": "a.md", "content_hash": "h1"}])
+
+    monkeypatch.setattr(chain_module, "get_vectorstore", lambda: store)
+    monkeypatch.setattr(settings, "use_hybrid_search", False)
+    monkeypatch.setattr(settings, "use_semantic_cache", True)
+    # Dung CHUNG 1 instance FakeListLLM cho ca 2 lan goi answer() (khong
+    # tao moi trong lambda) - de response[1] chi con lay duoc NEU LLM thuc
+    # su bi goi lan 2 (cache MISS). Neu lambda tao FakeListLLM moi moi lan
+    # get_llm() duoc goi, response luon reset ve dau tien -> khong con test
+    # duoc gi ca (bug tim ra khi viet test nay).
+    shared_llm = FakeListLLM(responses=["Trả lời 1", "Trả lời 2"])
+    monkeypatch.setattr(chain_module, "get_llm", lambda: shared_llm)
+
+    first = answer("nghỉ phép bao nhiêu ngày một năm")
+    second = answer("cho tôi biết số ngày nghỉ phép mỗi năm")
+
+    assert first["answer"] == "Trả lời 1"
+    assert second["answer"] == "Trả lời 1"  # cache hit
+
+
+class _UnrelatedThenFirst(_CacheFixedVectors):
+    _MAP = {
+        **_CacheFixedVectors._MAP,
+        "câu hỏi hoàn toàn khác chủ đề": [0.0, 1.0, 0.0],
+    }
+
+
+def test_answer_semantic_cache_miss_on_unrelated_question_calls_llm_again(tmp_path, monkeypatch):
+    store = Chroma(
+        collection_name="chain_cache_miss_test",
+        embedding_function=_UnrelatedThenFirst(),
+        persist_directory=str(tmp_path / "chroma_db"),
+    )
+    store.add_texts(["nội dung bất kỳ"], metadatas=[{"source": "a.md", "content_hash": "h1"}])
+
+    monkeypatch.setattr(chain_module, "get_vectorstore", lambda: store)
+    monkeypatch.setattr(settings, "use_hybrid_search", False)
+    monkeypatch.setattr(settings, "use_semantic_cache", True)
+    shared_llm = FakeListLLM(responses=["Trả lời 1", "Trả lời 2"])
+    monkeypatch.setattr(chain_module, "get_llm", lambda: shared_llm)
+
+    first = answer("nghỉ phép bao nhiêu ngày một năm")
+    second = answer("câu hỏi hoàn toàn khác chủ đề")
+
+    assert first["answer"] == "Trả lời 1"
+    assert second["answer"] == "Trả lời 2"  # cache miss - phai goi LLM lan 2
+
+
+def test_stream_answer_yields_chunks_and_populates_cache(tmp_path, monkeypatch):
+    store = Chroma(
+        collection_name="chain_stream_test",
+        embedding_function=_CacheFixedVectors(),
+        persist_directory=str(tmp_path / "chroma_db"),
+    )
+    store.add_texts(["nội dung bất kỳ"], metadatas=[{"source": "a.md", "content_hash": "h1"}])
+
+    monkeypatch.setattr(chain_module, "get_vectorstore", lambda: store)
+    monkeypatch.setattr(settings, "use_hybrid_search", False)
+    monkeypatch.setattr(settings, "use_semantic_cache", True)
+    monkeypatch.setattr(chain_module, "get_llm", lambda: FakeListLLM(responses=["Trả lời stream"]))
+
+    chunks = list(stream_answer("nghỉ phép bao nhiêu ngày một năm"))
+
+    assert "".join(chunks) == "Trả lời stream"
+    # Da luu vao cache sau khi stream xong - cau paraphrase phai hit ngay,
+    # tra ve toan bo (khong con "stream" tung phan vi da co san).
+    second = list(stream_answer("cho tôi biết số ngày nghỉ phép mỗi năm"))
+    assert "".join(second) == "Trả lời stream"
+
+
 def test_get_llm_passes_num_ctx():
+    # Doc truc tiep tu settings (thay vi hardcode ten model) - tranh test
+    # bi lech khoi .env that (phat hien: .env dang dat qwen2.5:3b-instruct
+    # trong khi test truoc do hardcode 7b-instruct, gay fail khong lien
+    # quan gi den code dang sua).
     from app.chain import get_llm
+    from app.config import settings
     with patch("app.chain.ChatOllama") as MockChatOllama:
         get_llm()
         MockChatOllama.assert_called_once_with(
-            base_url="http://localhost:11434",
-            model="qwen2.5:7b-instruct",
-            num_ctx=4096,
+            base_url=settings.ollama_base_url,
+            model=settings.ollama_model,
+            num_ctx=settings.ollama_num_ctx,
         )

@@ -1,3 +1,6 @@
+import hashlib
+import json
+
 import docx
 from langchain_core.documents import Document
 from langchain_chroma import Chroma
@@ -32,18 +35,28 @@ def test_split_documents_splits_long_text_and_keeps_metadata():
     assert len(chunks) > 1
     assert all(chunk.metadata["source"] == "x.md" for chunk in chunks)
 
+class _FakeEmbeddings:
+    """Vector gia dua tren SHA-256 (3 byte dau -> 0..255 moi chieu) thay vi
+    len(text) % 5 (cu) - ban dau chi co 5 gia tri rieng biet nen cosine
+    similarity giua 2 VAN BAN KHAC NHAU thuong tinh co ra >0.97 mot cach
+    ngau nhien (vd len%5=1 va len%5=2 da cho cosine ~0.994), khien tang
+    semantic-dedup (Case 8) loai nham chunk khong lien quan. SHA-256 cho
+    do phan tan rong hon nhieu (256^3 to hop), van xac dinh/deterministic."""
+    def embed_documents(self, texts):
+        return [self._vec(t) for t in texts]
+    def embed_query(self, text):
+        return self._vec(text)
+    @staticmethod
+    def _vec(text):
+        digest = hashlib.sha256(text.encode("utf-8")).digest()
+        return [float(digest[0]), float(digest[1]), float(digest[2])]
+
 def test_ingest_reports_files_and_chunks(tmp_path, monkeypatch):
     (tmp_path / "leave.md").write_text("Nghỉ phép 12 ngày mỗi năm.", encoding="utf-8")
 
-    class FakeEmbeddings:
-        def embed_documents(self, texts):
-            return [[0.1, 0.2, 0.3] for _ in texts]
-        def embed_query(self, text):
-            return [0.1, 0.2, 0.3]
-
     fake_store = Chroma(
         collection_name="test",
-        embedding_function=FakeEmbeddings(),
+        embedding_function=_FakeEmbeddings(),
         persist_directory=str(tmp_path / "chroma_db"),
     )
     monkeypatch.setattr("app.ingest.get_vectorstore", lambda: fake_store)
@@ -52,3 +65,206 @@ def test_ingest_reports_files_and_chunks(tmp_path, monkeypatch):
 
     assert report["files_loaded"] == 1
     assert report["chunks_indexed"] >= 1
+
+def _setup_incremental_env(tmp_path, monkeypatch):
+    """Data dir tach khoi chroma dir - giong that hon (chroma_db khong nam
+    trong data/raw). Tra ve (data_dir, manifest_path, store)."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    fake_store = Chroma(
+        collection_name="test",
+        embedding_function=_FakeEmbeddings(),
+        persist_directory=str(tmp_path / "chroma_db"),
+    )
+    monkeypatch.setattr("app.ingest.get_vectorstore", lambda: fake_store)
+    return data_dir, str(tmp_path / "manifest.json"), fake_store
+
+def test_ingest_skips_unchanged_files_on_second_run(tmp_path, monkeypatch):
+    data_dir, manifest_path, _store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "a.md").write_text("Chinh sach A: nghi phep 12 ngay.", encoding="utf-8")
+    (data_dir / "b.md").write_text("Chinh sach B: luong tra ngay 5.", encoding="utf-8")
+
+    r1 = ingest(str(data_dir), manifest_path=manifest_path)
+    assert r1["files_new"] == 2 and r1["files_skipped_unchanged"] == 0
+
+    r2 = ingest(str(data_dir), manifest_path=manifest_path)
+    assert r2["files_new"] == 0
+    assert r2["files_updated"] == 0
+    assert r2["files_skipped_unchanged"] == 2
+    assert r2["files_loaded"] == 0  # khong doc lai file nao ca
+
+def test_ingest_replaces_chunks_when_file_content_changes(tmp_path, monkeypatch):
+    data_dir, manifest_path, store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "a.md").write_text("Chinh sach A ban 1: nghi phep 12 ngay.", encoding="utf-8")
+    ingest(str(data_dir), manifest_path=manifest_path)
+
+    (data_dir / "a.md").write_text("Chinh sach A ban 2: nghi phep 15 ngay.", encoding="utf-8")
+    report = ingest(str(data_dir), manifest_path=manifest_path)
+
+    assert report["files_updated"] == 1
+    remaining = store.get(where={"source": "a.md"})
+    assert all("ban 2" in doc for doc in remaining["documents"])
+    assert not any("ban 1" in doc for doc in remaining["documents"])
+
+def test_ingest_removes_chunks_when_file_deleted_from_disk(tmp_path, monkeypatch):
+    data_dir, manifest_path, store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "a.md").write_text("Chinh sach A.", encoding="utf-8")
+    (data_dir / "b.md").write_text("Chinh sach B.", encoding="utf-8")
+    ingest(str(data_dir), manifest_path=manifest_path)
+
+    (data_dir / "b.md").unlink()
+    report = ingest(str(data_dir), manifest_path=manifest_path)
+
+    assert report["files_removed"] == 1
+    assert store.get(where={"source": "b.md"})["ids"] == []
+
+def test_ingest_force_reingest_ignores_manifest(tmp_path, monkeypatch):
+    data_dir, manifest_path, _store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "a.md").write_text("Chinh sach A.", encoding="utf-8")
+    ingest(str(data_dir), manifest_path=manifest_path)
+
+    report = ingest(str(data_dir), manifest_path=manifest_path, force=True)
+    assert report["files_new"] == 1  # force -> coi nhu moi, khong tinh la "khong doi"
+
+def test_ingest_flags_department_mismatch_without_blocking_ingest(tmp_path, monkeypatch):
+    """Case 3: file dat sai thu muc (noi dung legal nhung nam trong hr/)
+    van duoc ingest binh thuong (soft gate, KHONG chan) nhung phai duoc
+    flag vao dept_flag_path."""
+    data_dir, manifest_path, store = _setup_incremental_env(tmp_path, monkeypatch)
+    hr_dir = data_dir / "hr"
+    hr_dir.mkdir()
+    (hr_dir / "dung.md").write_text(
+        "Checklist onboarding: phòng nhân sự chào mừng nhân viên mới, phân công buddy hòa nhập.",
+        encoding="utf-8",
+    )
+    (hr_dir / "sai.md").write_text(
+        "Quốc hội thông qua ngày 20/11/2019. Trong Bộ luật này, người lao động là người làm việc "
+        "cho người sử dụng lao động là tổ chức. Phạm vi điều chỉnh, đối tượng áp dụng, "
+        "giải thích từ ngữ được quy định chi tiết.",
+        encoding="utf-8",
+    )
+    dept_flag_path = str(tmp_path / "dept_flags.json")
+
+    report = ingest(str(data_dir), manifest_path=manifest_path, dept_flag_path=dept_flag_path)
+
+    assert report["dept_mismatches_flagged"] == 1
+    assert store.get(where={"source": "hr/sai.md"})["ids"] != []  # van duoc ingest, khong bi chan
+
+    with open(dept_flag_path, encoding="utf-8") as f:
+        flags = json.load(f)
+    assert len(flags) == 1
+    assert flags[0]["path"] == "hr/sai.md"
+    assert flags[0]["content_department"] == "legal"
+
+def test_ingest_flags_title_content_mismatch_without_blocking_ingest(tmp_path, monkeypatch):
+    """Case 10: tieu de dung nhung than bai la chu de khac hoan toan van
+    duoc ingest binh thuong (soft gate) nhung phai duoc flag."""
+    data_dir, manifest_path, store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "sai-tieu-de.md").write_text(
+        "# Chính sách nghỉ phép năm\n\n"
+        "Code review là bắt buộc đối với mọi merge request. Reviewer và maintainer "
+        "phụ trách backend, frontend theo quy trình SLO đã thống nhất trong codebase.",
+        encoding="utf-8",
+    )
+    title_flag_path = str(tmp_path / "title_flags.json")
+
+    report = ingest(str(data_dir), manifest_path=manifest_path, title_flag_path=title_flag_path)
+
+    assert report["title_mismatches_flagged"] == 1
+    assert store.get(where={"source": "sai-tieu-de.md"})["ids"] != []  # van duoc ingest
+
+    with open(title_flag_path, encoding="utf-8") as f:
+        flags = json.load(f)
+    assert len(flags) == 1
+    assert flags[0]["path"] == "sai-tieu-de.md"
+
+def test_ingest_tags_chunks_with_full_metadata_schema_including_nested_subpath(tmp_path, monkeypatch):
+    """Case 2 + Case 5: chunk sau ingest phai co du schema metadata bat
+    buoc, va voi file nam trong thu muc long sau (hr/policies/2026/),
+    department van phai la 'hr' (chi segment dau), subpath gom nguyen phan
+    con lai - khong vo khi cau truc thu muc sau hon 1 cap."""
+    data_dir, manifest_path, store = _setup_incremental_env(tmp_path, monkeypatch)
+    nested_dir = data_dir / "hr" / "policies" / "2026"
+    nested_dir.mkdir(parents=True)
+    (nested_dir / "chinh-sach.md").write_text("Chính sách nghỉ phép chi tiết.", encoding="utf-8")
+
+    ingest(str(data_dir), manifest_path=manifest_path)
+
+    result = store.get(where={"source": "hr/policies/2026/chinh-sach.md"})
+    assert len(result["ids"]) >= 1
+    metadata = result["metadatas"][0]
+    assert metadata["department"] == "hr"
+    assert metadata["subpath"] == "policies/2026/chinh-sach.md"
+    assert metadata["updated_at"]
+    assert metadata["ingested_at"]
+
+def test_ingest_strips_boilerplate_lines_repeated_across_files(tmp_path, monkeypatch):
+    """Case 1: dong lap lai giong het nhau o nhieu file trong cung dot
+    ingest (vd footer/disclaimer) phai bi xoa khoi noi dung duoc embed."""
+    data_dir, manifest_path, store = _setup_incremental_env(tmp_path, monkeypatch)
+    footer = "© 2026 Công ty ABC. Mọi quyền được bảo lưu."
+    for i in range(4):
+        (data_dir / f"doc{i}.md").write_text(
+            f"Nội dung riêng biệt số {i} khá dài để không bị dedup nhầm.\n{footer}",
+            encoding="utf-8",
+        )
+
+    report = ingest(str(data_dir), manifest_path=manifest_path)
+
+    assert report["boilerplate_lines_removed"] >= 1
+    all_docs = store.get()
+    assert not any(footer in doc for doc in all_docs["documents"])
+
+def test_ingest_survives_one_corrupt_file_and_still_ingests_the_rest(tmp_path, monkeypatch):
+    """Case 7: 1 file .docx gia (khong phai zip hop le, Docx2txtLoader se
+    nem exception) khong duoc lam crash ca dot ingest - cac file con lai
+    van phai duoc ingest binh thuong, va file loi duoc ghi vao failures,
+    KHONG duoc danh dau vao manifest (de retry lan sau)."""
+    data_dir, manifest_path, store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "good.md").write_text("Nội dung hợp lệ.", encoding="utf-8")
+    (data_dir / "bad.docx").write_bytes(b"khong phai file docx hop le, chi la text thuong")
+
+    report = ingest(str(data_dir), manifest_path=manifest_path)
+
+    assert report["files_failed"] == 1
+    assert store.get(where={"source": "good.md"})["ids"] != []
+
+    with open(manifest_path, encoding="utf-8") as f:
+        manifest = json.load(f)
+    assert "bad.docx" not in manifest
+    assert "good.md" in manifest
+
+def test_ingest_writes_ingestion_log_entry_per_run(tmp_path, monkeypatch):
+    data_dir, manifest_path, _store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "a.md").write_text("Nội dung A.", encoding="utf-8")
+    log_path = str(tmp_path / "ingestion_log.jsonl")
+
+    ingest(str(data_dir), manifest_path=manifest_path, ingestion_log_path=log_path)
+    ingest(str(data_dir), manifest_path=manifest_path, ingestion_log_path=log_path)  # chay lan 2
+
+    with open(log_path, encoding="utf-8") as f:
+        lines = [json.loads(line) for line in f if line.strip()]
+    assert len(lines) == 2  # moi lan chay 1 dong, khong ghi de
+
+def test_ingest_reports_unsupported_format_files_via_coverage(tmp_path, monkeypatch):
+    data_dir, manifest_path, _store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "a.md").write_text("Nội dung A.", encoding="utf-8")
+    (data_dir / "notes.txt").write_text("Định dạng không hỗ trợ.", encoding="utf-8")
+
+    report = ingest(str(data_dir), manifest_path=manifest_path)
+
+    assert report["unsupported_format_files"] == 1
+
+def test_ingest_deduplicates_exact_same_content_across_files(tmp_path, monkeypatch):
+    """Case 8: 2 file khac ten nhung noi dung giong het nhau - chunk trung
+    phai bi loai truoc khi embed, chi con 1 ban duy nhat trong Chroma."""
+    data_dir, manifest_path, store = _setup_incremental_env(tmp_path, monkeypatch)
+    same_text = "Chinh sach nghi phep: 12 ngay moi nam, khong cong don."
+    (data_dir / "a.md").write_text(same_text, encoding="utf-8")
+    (data_dir / "a_copy.md").write_text(same_text, encoding="utf-8")
+
+    report = ingest(str(data_dir), manifest_path=manifest_path)
+
+    assert report["chunks_deduplicated"] == 1
+    all_docs = store.get()
+    assert len(all_docs["ids"]) == 1  # chi 1 chunk duoc embed, khong phai 2

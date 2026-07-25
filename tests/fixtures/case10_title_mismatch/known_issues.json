@@ -1,0 +1,16 @@
+{
+  "case": 10,
+  "description": "Test oracle cho Case 10 (ten file/tieu de dung nhung noi dung ben trong khac hoan toan). 2 file: 1 file tieu de noi ve nghi phep nhung than bai thuc te la code review (loi cay co y), 1 file dung tieu de (negative control).",
+  "files": [
+    {
+      "path": "tieu-de-sai-noi-dung.md",
+      "issue_type": "title_content_mismatch",
+      "expected_detection": "app.title_mismatch.check_title_content_mismatch() phai flag - overlap_ratio giua tu khoa tieu de va than bai duoi nguong 0.34"
+    },
+    {
+      "path": "dung-tieu-de.md",
+      "issue_type": "none",
+      "expected_detection": "KHONG duoc flag - tieu de khop noi dung"
+    }
+  ]
+}

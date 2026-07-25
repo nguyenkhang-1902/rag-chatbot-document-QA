@@ -6,6 +6,7 @@ Personal RAG chatbot chạy hoàn toàn local/free: LangChain + Chroma + Ollama 
 - [Ollama](https://ollama.com) cài trên máy (chạy native, không nằm trong Docker).
 - Docker + Docker Compose.
 - Python 3.11 (để chạy script ingest ngoài Docker; đã test và chạy được trên 3.10 trong quá trình phát triển).
+- [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) cài trên máy (binary hệ thống, không cài qua pip) — cần cho việc đọc PDF dạng scan ảnh khi ingest (`app/pdf_loader.py`). Nếu không cài, ingest vẫn chạy được với PDF thường/nhiều cột, chỉ riêng PDF scan ảnh sẽ báo lỗi.
 
 ## Chạy lần đầu
 
@@ -17,7 +18,7 @@ Personal RAG chatbot chạy hoàn toàn local/free: LangChain + Chroma + Ollama 
 
 2. Cài dependency Python (để chạy ingest):
    ```bash
-   pip install -r requirements.txt
+   pip install -r requirements/base.txt
    ```
 
 3. Copy tài liệu cần hỏi đáp vào `data/raw/` (hỗ trợ `.md`, `.docx`, `.pdf`), rồi ingest:
@@ -34,7 +35,7 @@ Personal RAG chatbot chạy hoàn toàn local/free: LangChain + Chroma + Ollama 
 
 ## Chạy test
 ```bash
-pip install -r requirements.txt
+pip install -r requirements/base.txt
 python -m pytest -v
 ```
 

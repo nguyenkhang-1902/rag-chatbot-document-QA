@@ -1,10 +1,38 @@
+import pytest
 from unittest.mock import patch
-from app.vectorstore import get_embeddings, get_vectorstore
+from app.vectorstore import get_embeddings, get_vectorstore, reset_vectorstore_cache
+
+
+@pytest.fixture(autouse=True)
+def _reset_cache():
+    # Cache o cap module (production) co the ro ri giua cac test neu khong
+    # reset - vd test truoc goi get_embeddings() that se khien test sau
+    # (mock HuggingFaceEmbeddings, ky vong duoc goi) fail vi trung cache.
+    reset_vectorstore_cache()
+    yield
+    reset_vectorstore_cache()
+
 
 def test_get_embeddings_uses_configured_model_name():
     with patch("app.vectorstore.HuggingFaceEmbeddings") as MockEmb:
         get_embeddings()
         MockEmb.assert_called_once_with(model_name="BAAI/bge-m3")
+
+def test_get_embeddings_caches_single_instance_across_calls():
+    with patch("app.vectorstore.HuggingFaceEmbeddings") as MockEmb:
+        first = get_embeddings()
+        second = get_embeddings()
+
+        MockEmb.assert_called_once()  # khong tao instance moi o lan goi thu 2
+        assert first is second
+
+def test_reset_vectorstore_cache_forces_new_embeddings_instance():
+    with patch("app.vectorstore.HuggingFaceEmbeddings") as MockEmb:
+        get_embeddings()
+        reset_vectorstore_cache()
+        get_embeddings()
+
+        assert MockEmb.call_count == 2
 
 class FakeEmbeddings:
     """Embedding giả, tránh tải model thật (BGE-m3) khi chạy test."""
@@ -22,3 +50,21 @@ def test_get_vectorstore_add_and_search_roundtrip(tmp_path, monkeypatch):
 
     assert len(results) == 1
     assert results[0].metadata["source"] == "hr/leave.md"
+
+def test_get_vectorstore_with_explicit_embeddings_bypasses_cache(tmp_path, monkeypatch):
+    # Truyen embeddings tuong minh 2 lan lien tiep phai ra 2 instance
+    # Chroma KHAC nhau (khong dung cache production) - tranh test/nguoi
+    # dung dung FakeEmbeddings vo tinh bi "dinh" vao cache that.
+    monkeypatch.setattr("app.vectorstore.settings.chroma_path", str(tmp_path))
+    first = get_vectorstore(embeddings=FakeEmbeddings())
+    second = get_vectorstore(embeddings=FakeEmbeddings())
+
+    assert first is not second
+
+def test_get_vectorstore_without_embeddings_caches_single_instance(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.vectorstore.settings.chroma_path", str(tmp_path))
+    with patch("app.vectorstore.HuggingFaceEmbeddings"):
+        first = get_vectorstore()
+        second = get_vectorstore()
+
+    assert first is second

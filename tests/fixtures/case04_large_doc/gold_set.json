@@ -1,0 +1,139 @@
+{
+  "case": 4,
+  "description": "Gold set cho tai lieu dai (so-tay-nhan-vien-tong-hop.md, ~4400 tu, render thu ~10 trang o dinh dang 12pt/le 2.54cm/giãn dong 1.15). Dung de kiem tra 2 dieu: (1) chunking (RecursiveCharacterTextSplitter, chunk_size=800/overlap=100 giong production) khong lam vo/cat doi 1 fact giua ranh gioi chunk; (2) fact nam o dau/giua/cuoi tai lieu deu con nguyen ven sau khi split - khong chi fact o dau tai lieu moi con nguyen (kiem tra hien tuong 'lost in the middle').",
+  "source_document": "so-tay-nhan-vien-tong-hop.md",
+  "document_stats": {
+    "word_count": 4388,
+    "char_count": 26503,
+    "rendered_pages_12pt_1in_margin_1_15_linespacing": 10
+  },
+  "note_ve_recall_that": "Gold set nay chi verify duoc muc 'chunking co giu nguyen fact hay khong' bang so sanh chuoi ky tu (khong can embedding that). Muon do Recall@k/MRR that (fact co duoc retrieve dung khi hoi cau hoi tu nhien khong) can chay voi BGE-m3 that + Ollama that tren may nguoi dung - xem case-04-volume-lon.md muc 'Da verify vs Can chay tren may that'.",
+  "gold_set": [
+    {
+      "id": "gs-01",
+      "section": "I. Tuyen dung va thoi gian thu viec",
+      "position_in_doc": "beginning",
+      "question": "Thoi gian thu viec doi voi cong viec can trinh do cao dang tro len la bao lau?",
+      "expected_answer_contains": ["60 ngày"]
+    },
+    {
+      "id": "gs-02",
+      "section": "I. Tuyen dung va thoi gian thu viec",
+      "position_in_doc": "beginning",
+      "question": "Trong thoi gian thu viec, nguoi lao dong duoc huong bao nhieu % luong?",
+      "expected_answer_contains": ["85%"]
+    },
+    {
+      "id": "gs-03",
+      "section": "II. Thoi gio lam viec va nghi ngoi",
+      "position_in_doc": "beginning",
+      "question": "Thoi gian lam them gio toi da moi thang la bao nhieu?",
+      "expected_answer_contains": ["40 giờ/tháng"]
+    },
+    {
+      "id": "gs-04",
+      "section": "III. Chinh sach nghi phep nam",
+      "position_in_doc": "beginning",
+      "question": "Nghi phep nam chua dung het duoc chuyen sang toi da bao lau sang nam sau?",
+      "expected_answer_contains": ["6 tháng đầu năm sau"]
+    },
+    {
+      "id": "gs-05",
+      "section": "IV. Lam viec tu xa va linh hoat",
+      "position_in_doc": "early_middle",
+      "question": "Nhan vien duoc lam viec tu xa toi da may ngay moi tuan?",
+      "expected_answer_contains": ["3 ngày/tuần"]
+    },
+    {
+      "id": "gs-06",
+      "section": "IV. Lam viec tu xa va linh hoat",
+      "position_in_doc": "early_middle",
+      "question": "Khung gio loi (core hours) khi lam viec tu xa la khi nao?",
+      "expected_answer_contains": ["9h00-11h00", "14h00-16h00"]
+    },
+    {
+      "id": "gs-07",
+      "section": "V. Phuc loi va cham soc suc khoe",
+      "position_in_doc": "middle",
+      "question": "Ngan sach kham suc khoe dinh ky moi nam cho 1 nhan vien la bao nhieu?",
+      "expected_answer_contains": ["3.000.000 đồng"]
+    },
+    {
+      "id": "gs-08",
+      "section": "VI. Danh gia hieu suat cong viec",
+      "position_in_doc": "middle",
+      "question": "Cong ty danh gia hieu suat nhan vien may lan mot nam, vao thang nao?",
+      "expected_answer_contains": ["2 lần/năm", "tháng 6", "tháng 12"]
+    },
+    {
+      "id": "gs-09",
+      "section": "VIII. Bao mat thong tin va an toan du lieu",
+      "position_in_doc": "middle",
+      "question": "Nhan vien phai bao cao su co ro ri du lieu trong vong bao lau ke tu khi phat hien?",
+      "expected_answer_contains": ["4 giờ"]
+    },
+    {
+      "id": "gs-10",
+      "section": "IX. Cham dut hop dong lao dong",
+      "position_in_doc": "middle",
+      "question": "Nguoi lao dong phai bao truoc bao nhieu ngay khi don phuong cham dut hop dong khong xac dinh thoi han?",
+      "expected_answer_contains": ["45 ngày"]
+    },
+    {
+      "id": "gs-11",
+      "section": "X. Trang thiet bi va tai san cong ty",
+      "position_in_doc": "middle",
+      "question": "Ngan sach cap trang thiet bi cho nhan vien van phong moi la bao nhieu?",
+      "expected_answer_contains": ["15.000.000 đồng"]
+    },
+    {
+      "id": "gs-12",
+      "section": "XI. Dao tao va phat trien",
+      "position_in_doc": "late_middle",
+      "question": "Nhan vien tham gia khoa dao tao tu 5 trieu dong tro len phai cam ket lam viec toi thieu bao lau?",
+      "expected_answer_contains": ["12 tháng"]
+    },
+    {
+      "id": "gs-13",
+      "section": "XII. Trang phuc va an toan lao dong",
+      "position_in_doc": "late_middle",
+      "question": "Cong ty to chuc huan luyen an toan, ve sinh lao dong dinh ky may lan mot nam?",
+      "expected_answer_contains": ["1 lần"]
+    },
+    {
+      "id": "gs-14",
+      "section": "XIII. Chinh sach cong tac",
+      "position_in_doc": "late_middle",
+      "question": "Phu cap cong tac trong nuoc la bao nhieu moi ngay?",
+      "expected_answer_contains": ["200.000 đồng/ngày"]
+    },
+    {
+      "id": "gs-15",
+      "section": "XIV. Su dung he thong cong nghe thong tin va email",
+      "position_in_doc": "late_middle",
+      "question": "Mat khau he thong noi bo phai doi dinh ky bao nhieu ngay mot lan?",
+      "expected_answer_contains": ["90 ngày"]
+    },
+    {
+      "id": "gs-16",
+      "section": "XVII. Quy tuong tro nhan vien",
+      "position_in_doc": "end",
+      "question": "Muc ho tro toi da tu Quy tuong tro nhan vien la bao nhieu moi truong hop moi nam?",
+      "expected_answer_contains": ["5.000.000 đồng"]
+    },
+    {
+      "id": "gs-17",
+      "section": "XVIII. Xung dot loi ich",
+      "position_in_doc": "end",
+      "question": "Quan ly co duoc tham gia quyet dinh luong thuong cho nguoi than truc tiep cua minh khong?",
+      "expected_answer_contains": ["hôn nhân, huyết thống"]
+    },
+    {
+      "id": "gs-18",
+      "section": "XIX. Xe dua don cong nhan vien",
+      "position_in_doc": "end",
+      "question": "Cong ty co bao nhieu tuyen xe dua don cong nhan vien?",
+      "expected_answer_contains": ["6 tuyến xe"]
+    }
+  ]
+}
