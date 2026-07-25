@@ -39,6 +39,21 @@ pip install -r requirements/base.txt
 python -m pytest -v
 ```
 
+## Fixture/dữ liệu test sinh từ script (không commit lên git)
+Vài fixture/benchmark là dữ liệu lớn hoặc tải từ nguồn ngoài — thay vì commit thẳng lên git, chỉ commit **script sinh/tải**, chạy 1 lần để có lại dữ liệu:
+
+- **`tests/fixtures/case6/`** (PDF nhiều cột + PDF scan ảnh, dùng test `app/pdf_loader.py`): sinh bằng script, cần thêm dependency riêng (không phải dependency production):
+  ```bash
+  pip install -r requirements/quality-test.txt
+  python scripts/quality_fixtures/generate_case6_fixtures.py
+  ```
+- **`scripts/quality_fixtures/gold_set_zalo.json`** (793 câu hỏi/nhãn thật từ benchmark Zalo AI Challenge 2021 Legal Text Retrieval, dùng cho `scripts/eval_zalo_recall.py`/`scripts/check_zalo_coverage.py`): tải kèm theo bước lấy corpus thật (xem `docs/engineering/reports/technical-reports/retrieval-serving-optimization-report.md` mục runbook):
+  ```bash
+  python scripts/fetch_zalo_legal_corpus.py --out data/raw/legal_real --subset-size 2000
+  ```
+
+Nếu chưa chạy các lệnh trên, các test/script phụ thuộc fixture tương ứng sẽ lỗi thiếu file — đây là hành vi mong đợi (không âm thầm dùng dữ liệu cũ/sai).
+
 ## Cấu hình
 Copy `.env.example` thành `.env` để chỉnh model, đường dẫn Chroma, top-k retriever, v.v.
 

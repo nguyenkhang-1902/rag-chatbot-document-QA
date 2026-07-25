@@ -6,3 +6,11 @@ __pycache__/
 .env
 .venv/
 .pytest_cache/
+
+# Fixture/du lieu benchmark sinh tu script (khong commit ban than du lieu -
+# xem README muc "Fixture/dữ liệu test sinh từ script" de biet lenh tao lai)
+tests/fixtures/case6/
+scripts/quality_fixtures/gold_set_zalo.json
+scripts/_bench_latency_result.json
+scripts/quality_fixtures/_zalo_recall_checkpoint.json
+scripts/quality_fixtures/_zalo_recall_result.json
