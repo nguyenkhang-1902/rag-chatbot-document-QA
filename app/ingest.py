@@ -9,8 +9,10 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from app.dedup import append_dedup_log, find_exact_duplicates, find_semantic_duplicates
 from app.dir_mismatch import append_department_flags, find_department_mismatches
 from app.ingestion_log import append_ingestion_log_entry, build_log_entry, check_coverage
+from app.injection_guard import append_injection_flags, find_injection_flags
 from app.metadata_schema import build_metadata
 from app.pdf_loader import load_pdf
+from app.pii_guard import append_pii_flags, find_pii_flags
 from app.text_cleaner import detect_boilerplate_lines, normalize_whitespace, strip_boilerplate
 from app.title_mismatch import append_title_mismatch_flags, find_title_content_mismatches
 from app.vectorstore import get_vectorstore
@@ -105,6 +107,8 @@ def ingest(
     dedup_log_path: str | None = None,
     dept_flag_path: str | None = None,
     title_flag_path: str | None = None,
+    injection_flag_path: str | None = None,
+    pii_flag_path: str | None = None,
     ingestion_log_path: str | None = None,
 ) -> dict:
     """CLI entrypoint: chỉ (re)load file MỚI hoặc ĐÃ ĐỔI nội dung (so hash
@@ -169,6 +173,8 @@ def ingest(
     dedup_log_path = dedup_log_path or os.path.join(root_dir, ".dedup_log.json")
     dept_flag_path = dept_flag_path or os.path.join(root_dir, ".dept_mismatch_flags.json")
     title_flag_path = title_flag_path or os.path.join(root_dir, ".title_mismatch_flags.json")
+    injection_flag_path = injection_flag_path or os.path.join(root_dir, ".injection_flags.json")
+    pii_flag_path = pii_flag_path or os.path.join(root_dir, ".pii_flags.json")
     ingestion_log_path = ingestion_log_path or os.path.join(root_dir, ".ingestion_log.jsonl")
     manifest = {} if force else _load_manifest(manifest_path)
     current_files = _scan_supported_files(root_dir)
@@ -230,6 +236,18 @@ def ingest(
     if title_mismatches:
         append_title_mismatch_flags(title_mismatches, title_flag_path)
 
+    # Rui ro bao mat (xem risk-assessment-report.md muc 4, truoc day CHUA
+    # xu ly): quet tai lieu MOI/DOI luc ingest de flag som, thay vi de tin
+    # hieu chi lo ra luc retrieve/generate that. Ca 2 chi FLAG (soft gate),
+    # khong tu dong chan - cung nguyen tac voi dept/title mismatch o tren.
+    injection_flags = find_injection_flags(text_by_source)
+    if injection_flags:
+        append_injection_flags(injection_flags, injection_flag_path)
+
+    pii_flags = find_pii_flags(text_by_source)
+    if pii_flags:
+        append_pii_flags(pii_flags, pii_flag_path)
+
     chunks = split_documents(documents)
     chunks, exact_dup_records = find_exact_duplicates(store, chunks)
     chunks, semantic_dup_records = find_semantic_duplicates(store, chunks, store.embeddings)
@@ -275,6 +293,8 @@ def ingest(
         "chunks_deduplicated": len(duplicate_records),
         "dept_mismatches_flagged": len(dept_mismatches),
         "title_mismatches_flagged": len(title_mismatches),
+        "injection_flags": len(injection_flags),
+        "pii_flags": len(pii_flags),
         "boilerplate_lines_removed": len(boilerplate_lines),
         "files_failed": len(failures),
         "unsupported_format_files": len(coverage["unsupported_format"]),
@@ -295,6 +315,8 @@ if __name__ == "__main__":
         f"(bỏ qua {report['chunks_deduplicated']} chunk trùng lặp nội dung, "
         f"cảnh báo {report['dept_mismatches_flagged']} file có thể sai thư mục, "
         f"cảnh báo {report['title_mismatches_flagged']} file tiêu đề không khớp nội dung, "
+        f"cảnh báo {report['injection_flags']} file có dấu hiệu prompt injection, "
+        f"cảnh báo {report['pii_flags']} file có thể chứa PII, "
         f"lỗi parse {report['files_failed']} file, "
         f"{report['unsupported_format_files']} file định dạng không hỗ trợ)."
     )

@@ -6,6 +6,7 @@ from app.hybrid_retriever import (
     bm25_search,
     build_bm25_corpus,
     dense_search,
+    dense_search_with_scores,
     hybrid_search,
     reciprocal_rank_fusion,
     tokenize,
@@ -127,6 +128,51 @@ def test_dense_search_skips_chunks_without_content_hash(tmp_path):
     results = dense_search(store, "bất kỳ", k=5)
 
     assert [doc_id for doc_id, _doc in results] == ["h1"]
+
+
+class _VaryingEmbeddings:
+    """Embedding gia lap tra ve vector KHAC NHAU theo tung doan text co
+    dinh (khac _ConstantEmbeddings o tren, co chu dich luon tra ve CUNG 1
+    vector) - dung de kiem tra dense_search_with_scores() tra ve diem
+    confidence PHAN BIET duoc giua tai lieu giong/khong giong cau hoi."""
+
+    _VECTORS = {
+        "câu hỏi test": [1.0, 0.0, 0.0],
+        "tài liệu liên quan sát": [0.9, 0.1, 0.0],
+        "tài liệu không liên quan": [0.0, 1.0, 0.0],
+    }
+
+    def embed_documents(self, texts):
+        return [self._VECTORS.get(t, [0.0, 0.0, 1.0]) for t in texts]
+
+    def embed_query(self, text):
+        return self._VECTORS.get(text, [0.0, 0.0, 1.0])
+
+
+def test_dense_search_with_scores_ranks_more_similar_doc_higher(tmp_path):
+    store = Chroma(
+        collection_name="test",
+        embedding_function=_VaryingEmbeddings(),
+        persist_directory=str(tmp_path / "chroma_db"),
+    )
+    store.add_texts(
+        ["tài liệu liên quan sát", "tài liệu không liên quan"],
+        metadatas=[{"content_hash": "h1"}, {"content_hash": "h2"}],
+    )
+
+    results = dense_search_with_scores(store, "câu hỏi test", k=2)
+
+    assert [doc_id for doc_id, _doc, _score in results][0] == "h1"
+    scores = {doc_id: score for doc_id, _doc, score in results}
+    assert scores["h1"] > scores["h2"]
+
+
+def test_dense_search_with_scores_returns_empty_when_store_lacks_relevance_scores():
+    class _NoScoreStore:
+        def similarity_search_with_relevance_scores(self, query, k):
+            raise NotImplementedError
+
+    assert dense_search_with_scores(_NoScoreStore(), "bất kỳ", k=3) == []
 
 
 def test_hybrid_search_finds_rare_keyword_doc_that_constant_dense_embedding_cannot_rank(tmp_path):

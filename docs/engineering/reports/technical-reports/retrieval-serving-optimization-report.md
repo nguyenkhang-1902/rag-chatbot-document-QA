@@ -118,7 +118,27 @@ Nghi vấn (chưa root-cause dứt điểm bằng profiling thật): chi phí bu
 
 **Semantic dedup thật** trên corpus 2.000 văn bản (cộng dồn qua các batch ingest): 53/6.198 chunk bị loại vì trùng lặp (exact-hash + semantic) = 0.86%.
 
-**Test:** 131 test trong `tests/` pass (không tính `test_streamlit_app.py`, thiếu `streamlit` trong môi trường verify).
+**Test:** 155 test trong `tests/` pass (không tính `test_streamlit_app.py`, thiếu `streamlit` trong môi trường verify) — tăng từ 131 sau khi thêm mục 7 bên dưới.
+
+## 7. Bảo mật & tối ưu bổ sung (2026-07-25)
+
+Sau khi có số liệu Recall/MRR/p95 ở mục 6, rà soát riêng 2 rủi ro chưa xử lý (xem `risk-assessment-report.md` mục 4): prompt injection gián tiếp qua tài liệu ingest và tốc độ khi luôn bật reranker.
+
+**7.1 — Injection + PII guard (bảo mật, OWASP LLM01).**
+Thêm 2 module rule-based theo đúng khuôn mẫu `title_mismatch.py`/`dir_mismatch.py` (flag-only lúc ingest, không tự động chặn — chặn nhầm 1 tài liệu hợp lệ tốn hơn bỏ sót 1 cảnh báo):
+- `app/injection_guard.py`: quét pattern chỉ thị ẩn ("bỏ qua hướng dẫn trước", "hãy đóng vai...", "tiết lộ system prompt" — cả tiếng Việt lẫn tiếng Anh) trên mọi tài liệu lúc `ingest()`, ghi `.injection_flags.json`.
+- `app/pii_guard.py`: quét email/SĐT Việt Nam/CCCD-CMND — số CCCD/CMND chỉ flag khi có từ khoá ngữ cảnh đi kèm (tránh nhầm với số hiệu nghị định/văn bản pháp lý, vốn cũng là chuỗi số dài). Giá trị khớp được **mask trước khi ghi log** (`_mask()`: giữ 2 ký tự đầu/cuối, giữa thay `*`) — tự bản thân file flag không được phép chứa PII thô, nếu không sẽ tạo ra một điểm rò rỉ mới ngay trong cơ chế phòng chống rò rỉ.
+- `app/chain.py::PROMPT` bọc context trong `<context>...</context>` kèm chỉ dẫn rõ ràng: nội dung bên trong là dữ liệu tham khảo thô, không phải chỉ thị, không được thực thi.
+- Verify: 18 test mới (`tests/test_injection_guard.py`, `tests/test_pii_guard.py`), bao gồm quét toàn bộ corpus thật trong `data/raw/` xác nhận 0 false-positive trước khi tin tưởng cơ chế.
+- Giới hạn: đây là 1 lớp phòng thủ, không triệt để — pattern-based detection né được bằng diễn đạt khéo léo, phòng thủ cấp prompt là giới hạn đã biết của LLM hiện tại. Xem đánh giá đầy đủ ở `risk-assessment-report.md` mục 4.
+
+**7.2 — Confidence-gated reranker (giảm chi phí latency khi bật reranker).**
+Vấn đề: mục 6 đo được bật reranker luôn tăng p95 gấp ~3 lần (5.09s → 15.70s) dù dense retrieval nhiều lúc đã đủ tin cậy, không cần rerank lại.
+Giải pháp: `app/hybrid_retriever.py::dense_search_with_scores()` (hàm mới, tách khỏi `dense_search()` — RRF cố tình chỉ dùng thứ hạng, không dùng điểm thô, nên 2 đường này tách biệt có chủ đích) trả về điểm confidence dense retrieval top-1. `app/chain.py::get_retriever()` thêm bước gate: nếu `settings.reranker_gate_threshold` được đặt (mặc định `None` = giữ nguyên hành vi cũ) và confidence dense ≥ ngưỡng, bỏ qua reranker, dùng thẳng kết quả hybrid; ngược lại (hoặc store không hỗ trợ trả điểm) vẫn rerank như cũ — an toàn hơn là đoán mù khi thiếu tín hiệu.
+Verify: 4 test mới trong `tests/test_chain.py` (ngưỡng `None` giữ hành vi cũ; confidence cao bỏ qua reranker; confidence thấp vẫn rerank; store không hỗ trợ điểm thì fallback an toàn về luôn rerank) + 2 test cho `dense_search_with_scores()` trong `tests/test_hybrid_retriever.py`.
+**Chưa xong:** ngưỡng cụ thể (đề xuất ban đầu 0.65-0.78) chưa được hiệu chỉnh bằng dữ liệu Recall/MRR thật — cần chạy lại `scripts/eval_zalo_recall.py --restart` với gate bật trên máy có Ollama/BGE-m3/reranker thật trước khi đặt ngưỡng mặc định trong `.env` production.
+
+**Không làm (theo yêu cầu, chỉ ghi nhận là khuyến nghị):** Parent-Document Retriever + table/FAQ parser cho vấn đề chunking cắt ngang bảng — chưa có bằng chứng thật (ticket/gold-set) trên project này cho thấy đây là vấn đề đang xảy ra, và việc migrate VectorDB (Qdrant/Milvus) khi scale — corpus hiện tại (2.000 văn bản) còn xa ngưỡng cần thiết.
 
 ---
 [← Về index](../case-studies/index.md)

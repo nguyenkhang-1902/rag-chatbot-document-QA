@@ -8,9 +8,9 @@ Phạm vi: `rag-chatbot-simple` (LangChain + Chroma + Ollama). Số liệu ở m
 | Nhóm rủi ro | Trạng thái |
 |---|---|
 | 1. Quy mô dữ liệu (scale) | Chưa cần xử lý — corpus hiện tại (2.000 văn bản) còn xa ngưỡng rủi ro (Chroma ~1 triệu vector) |
-| 2. Retrieval — tốc độ & chất lượng | Đã xử lý phần lớn — Hybrid search + Reranker, đo Recall/MRR thật |
+| 2. Retrieval — tốc độ & chất lượng | Đã xử lý phần lớn — Hybrid search + Reranker (đo Recall/MRR thật) + confidence-gated reranker (code+test, ngưỡng chưa hiệu chỉnh bằng dữ liệu thật) |
 | 3. Chất lượng dữ liệu đầu vào & phát hiện lỗi | Đã xử lý đầy đủ — 6/6 mục có code + test |
-| 4. Bảo mật | **Chưa xử lý — rủi ro cao nhất còn mở** |
+| 4. Bảo mật | Đã xử lý 1 lớp phòng thủ (injection_guard + pii_guard + prompt hardening) — **chưa triệt để, còn là rủi ro cao nhất** |
 | 5. Rủi ro vận hành phát sinh khi implement (không có trong khảo sát gốc) | Đã xử lý 3/4, 1 mục còn theo dõi |
 
 ## 1. Nhóm rủi ro: Quy mô dữ liệu (scale)
@@ -31,7 +31,9 @@ Phạm vi: `rag-chatbot-simple` (LangChain + Chroma + Ollama). Số liệu ở m
 
 **Rủi ro mới phát hiện khi implement (không nằm trong khảo sát gốc):** lệch chuẩn hoá dấu tiếng Việt giữa câu hỏi và tài liệu (câu hỏi gõ không dấu, tài liệu có dấu) khiến BM25 mất gần hết tín hiệu từ khoá — đo thật: Recall@4 61.1% → 100% sau khi thêm bước bỏ dấu trước tokenize. Đây là rủi ro thật đặc thù tiếng Việt, không có trong 12 nguồn tham khảo gốc (chủ yếu tiếng Anh).
 
-**Còn mở, chưa xử lý riêng:** câu hỏi ngắn/mơ hồ, chunking cắt ngang bảng/nội dung FAQ — chưa có test/cơ chế riêng cho 2 mục này.
+**Còn mở, chưa xử lý riêng:** câu hỏi ngắn/mơ hồ, chunking cắt ngang bảng/nội dung FAQ (đề xuất Parent-Document Retriever + table parser — chưa implement, xem mục 8).
+
+**Đã xử lý thêm (2026-07-25) — confidence-gated reranker:** thêm `settings.reranker_gate_threshold` (mặc định `None` = giữ nguyên hành vi cũ, luôn rerank khi bật) — khi đặt giá trị VÀ reranker đang bật, chỉ thực sự gọi reranker khi điểm confidence dense retrieval (top-1, qua `dense_search_with_scores()`) dưới ngưỡng; confidence cao thì bỏ qua reranker, dùng thẳng kết quả hybrid để tiết kiệm latency (p95 đo thật tăng ~3 lần khi luôn rerank — xem mục 5 và `retrieval-serving-optimization-report.md`). Code + 4 test (`tests/test_chain.py`: threshold=None giữ hành vi cũ, confidence cao bỏ qua reranker, confidence thấp vẫn rerank, store không hỗ trợ điểm thì an toàn fallback về luôn rerank). **Chưa hiệu chỉnh ngưỡng bằng dữ liệu thật** — 0.65-0.78 chỉ là đề xuất ban đầu, cần chạy lại `scripts/eval_zalo_recall.py --restart` trên máy có Ollama/BGE-m3/reranker thật để chọn ngưỡng không làm giảm Recall/MRR trước khi dùng production.
 
 ## 3. Nhóm rủi ro: Chất lượng dữ liệu đầu vào & phát hiện lỗi
 
@@ -44,12 +46,17 @@ Phạm vi: `rag-chatbot-simple` (LangChain + Chroma + Ollama). Số liệu ở m
 
 **Đã xử lý đầy đủ, có code + test thật cho cả 6 mục** (case 01-11, xem `../case-studies/index.md`): dọn rác (`text_cleaner.py`), suy metadata (`metadata_schema.py`), phân loại sai thư mục (`dept_classifier.py`), coverage/log ingestion (`ingestion_log.py`), dedup 2 tầng exact-hash + semantic (`dedup.py` — đo thật trên corpus 2.000 văn bản: 0.86% chunk trùng lặp bị loại), tiêu đề không khớp nội dung (`title_mismatch.py`), incremental ingest chống stale data.
 
-## 4. Nhóm rủi ro: Bảo mật — CHƯA XỬ LÝ
+## 4. Nhóm rủi ro: Bảo mật — ĐÃ XỬ LÝ 1 LỚP, CHƯA TRIỆT ĐỂ
 
 - **Prompt injection gián tiếp qua tài liệu đã ingest** (OWASP LLM01) — nếu 1 file chứa chỉ thị ẩn kiểu "bỏ qua hướng dẫn trước đó", model có thể làm theo khi chunk đó được retrieve.
 - **Rò rỉ PII** — ingest dữ liệu thô chưa lọc (ticket hỗ trợ còn nguyên email/token) có thể bị trích dẫn lại khi trả lời câu hỏi không liên quan.
 
-**Trạng thái:** chưa có cơ chế nào trong project xử lý 2 rủi ro này — kế thừa nguyên trạng giới hạn đã biết từ project trước (`input_guard` chỉ quét câu hỏi người dùng, không quét nội dung tài liệu ingest). Đây là nhóm rủi ro **duy nhất chưa động vào** trong toàn bộ quá trình làm, nên là ưu tiên tiếp theo nếu tiếp tục dự án.
+**Đã xử lý (2026-07-25) — 2 lớp phòng thủ:**
+
+1. **Ingest-time flag (lớp 1):** `app/injection_guard.py` quét pattern (bỏ qua hướng dẫn, đóng vai, tiết lộ system prompt — cả tiếng Việt lẫn tiếng Anh) và `app/pii_guard.py` quét email/SĐT VN/CCCD-CMND (chỉ khi có từ khoá ngữ cảnh, tránh nhầm với số hiệu văn bản pháp lý) trên MỌI tài liệu lúc `ingest()`, ghi flag ra `.injection_flags.json`/`.pii_flags.json` — theo đúng nguyên tắc rule-based, flag-only (không tự động chặn ingest) đã dùng cho `title_mismatch.py`/`dir_mismatch.py`, verify 0 false-positive trên corpus thật (`tests/test_injection_guard.py`, `tests/test_pii_guard.py`). Giá trị PII khớp được **mask trước khi ghi log** (giữ 2 ký tự đầu/cuối, giữa thay `*`) để chính file flag không trở thành nguồn rò rỉ PII mới.
+2. **Prompt-level defense (lớp 2):** `app/chain.py::PROMPT` bọc nội dung retrieve trong thẻ `<context>...</context>` kèm câu lệnh rõ ràng coi nội dung bên trong là dữ liệu tham khảo thô, không phải chỉ thị, không được thực thi.
+
+**Giới hạn còn lại (thành thật, không phải đã xong 100%):** cả 2 lớp đều là "1 lớp phòng thủ", không triệt để — pattern-based detection ở lớp 1 có thể bị né bằng cách diễn đạt khéo léo (đồng nghĩa, chèn ký tự lạ, ngôn ngữ khác), và phòng thủ ở cấp prompt (lớp 2) là giới hạn đã biết của mọi LLM hiện tại, không phải bug riêng của project này — có thể bị vượt qua bằng kỹ thuật injection tinh vi hơn. Rủi ro giảm đáng kể so với trước (không có gì) nhưng **vẫn nên coi là rủi ro mở ở mức thấp hơn**, không đóng hẳn mục này.
 
 ## 5. Rủi ro vận hành phát sinh khi implement (không có trong khảo sát gốc mục 1-4)
 
@@ -74,9 +81,9 @@ Kết luận không đổi: RAG là lựa chọn mặc định cho ứng dụng 
 ## 8. Trạng thái xử lý theo thứ tự ưu tiên
 
 1. **Chất lượng dữ liệu & phát hiện lỗi (mục 3)** — ĐÃ XONG (code + test thật).
-2. **Retrieval — tốc độ & chất lượng (mục 2)** — ĐÃ XONG PHẦN LỚN (Hybrid + Reranker đo thật); câu hỏi ngắn/mơ hồ và chunking cắt bảng còn mở.
-3. **Bảo mật (mục 4)** — CHƯA BẮT ĐẦU — ưu tiên tiếp theo nếu tiếp tục dự án.
-4. **Quy mô dữ liệu (mục 1)** — CHƯA CẦN — corpus hiện tại còn xa ngưỡng rủi ro nêu trong khảo sát gốc.
+2. **Retrieval — tốc độ & chất lượng (mục 2)** — ĐÃ XONG PHẦN LỚN (Hybrid + Reranker đo thật, confidence-gated reranker có code+test); còn mở: câu hỏi ngắn/mơ hồ, chunking cắt bảng/FAQ (đề xuất Parent-Document Retriever + Markdown/HTML table parser trước khi chunk — **chưa implement**, chỉ là khuyến nghị, chưa có bằng chứng thật trên project này chứng minh nó là vấn đề — không có ticket/gold-set nào ghi nhận lỗi do bảng bị cắt).
+3. **Bảo mật (mục 4)** — ĐÃ XỬ LÝ 1 LỚP (injection_guard + pii_guard + prompt hardening) — còn mở ở mức thấp hơn (pattern-based/prompt-level đều không triệt để 100%).
+4. **Quy mô dữ liệu (mục 1)** — CHƯA CẦN — corpus hiện tại còn xa ngưỡng rủi ro nêu trong khảo sát gốc; đề xuất Qdrant/Milvus khi scale lên 50K-100K văn bản chỉ là khuyến nghị tương lai, chưa cần hành động.
 
 ## 9. Nguồn tham khảo
 

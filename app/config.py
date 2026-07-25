@@ -24,6 +24,20 @@ class Settings(BaseSettings):
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
     reranker_top_k: int = 4  # so chunk giu lai SAU rerank (thuong = retriever_top_k)
 
+    # Confidence-gated reranker (2026-07-25, xem risk-assessment-report.md
+    # muc "R2"): p95 latency do that tang ~3 lan khi bat reranker (5.09s ->
+    # 15.70s) vi CrossEncoder chay CPU cho moi cau hoi, du dense retrieval
+    # nhieu luc da du tin cay. Neu dat (khac None) VA use_reranker=True: chi
+    # thuc su goi reranker khi top-1 dense confidence < nguong nay (tin hieu
+    # dense yeu/mo ho, dang can reranker phan biet ky hon) - confidence cao
+    # thi bo qua reranker, dung thang ket qua hybrid (nhanh hon, tiet kiem
+    # dung khi retrieval da ro rang). Mac dinh None = GIU NGUYEN hanh vi cu
+    # (luon rerank khi use_reranker=True) - chua co du lieu that de hieu
+    # chinh nguong (can chay tren may co Ollama/BGE-m3/reranker that, xem
+    # scripts/eval_zalo_recall.py --restart de do lai Recall/MRR sau khi
+    # bat), KHONG doan dai 1 con so chua kiem chung lam mac dinh.
+    reranker_gate_threshold: float | None = None
+
     # Semantic cache (xem app/semantic_cache.py): mac dinh BAT, RAM-only.
     use_semantic_cache: bool = True
     semantic_cache_threshold: float = 0.95

@@ -136,6 +136,29 @@ def dense_search(store, query: str, k: int) -> list[tuple[str, Document]]:
     return out
 
 
+def dense_search_with_scores(store, query: str, k: int) -> list[tuple[str, Document, float]]:
+    """Giong dense_search() nhung GIU LAI diem confidence [0,1] (cao hon =
+    giong hon, qua similarity_search_with_relevance_scores()) - dung RIENG
+    cho co che gate reranker (app/chain.py, xem settings.reranker_gate_
+    threshold). dense_search() goc KHONG doi/khong dung ham nay - RRF chi
+    dung THU HANG, co y khong dua diem tho vao fusion (xem docstring dau
+    file), nen 2 duong nay tach biet co chu dich, khong phai trung lap.
+
+    Tra ve [] neu store khong ho tro similarity_search_with_relevance_scores
+    (vd test double don gian) thay vi crash - phia goi (chain.py) phai tu
+    fallback ve hanh vi "luon rerank" khi khong lay duoc diem."""
+    try:
+        pairs = store.similarity_search_with_relevance_scores(query, k=k)
+    except Exception:
+        return []
+    out = []
+    for doc, score in pairs:
+        h = doc.metadata.get("content_hash")
+        if h:
+            out.append((h, doc, score))
+    return out
+
+
 def reciprocal_rank_fusion(
     ranked_lists: list[list[tuple[str, Document]]], rrf_k: int = RRF_K
 ) -> list[tuple[str, Document, float]]:

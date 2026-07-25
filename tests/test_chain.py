@@ -228,6 +228,133 @@ def test_reset_reranker_cache_forces_rebuild_on_next_call(tmp_path, monkeypatch)
     assert build_count["n"] == 2
 
 
+class _GateEmbeddings:
+    """Embedding gia CO SAN vector cho tung cau/doc co dinh - dieu khien
+    THANG diem confidence (similarity_search_with_relevance_scores) tra ve
+    cho tung cau hoi, dung de test co che gate reranker (settings.
+    reranker_gate_threshold) trong get_retriever(). Khac _ZeroSignalEmbeddings
+    (luon 1 vector) vi gate can diem PHAN BIET duoc cao/thap co chu dich."""
+
+    _MAP = {
+        "tài liệu duy nhất": [1.0, 0.0, 0.0],
+        "câu hỏi giống hệt tài liệu": [1.0, 0.0, 0.0],  # -> confidence cao
+        "câu hỏi hoàn toàn khác chủ đề": [0.0, 1.0, 0.0],  # -> confidence thap
+    }
+
+    def embed_documents(self, texts):
+        return [self._MAP[t] for t in texts]
+
+    def embed_query(self, text):
+        return self._MAP[text]
+
+
+class _CountingFakeReranker:
+    """Reranker gia dem so lan .rerank() DUOC GOI (khac _FakeReranker o cac
+    test tren, chi quan tam ket qua) - dung de kiem chung gate co THUC SU
+    bo qua reranker hay khong, khong chi kiem tra ket qua cuoi cung."""
+
+    def __init__(self, model_name=None):
+        self.rerank_calls = 0
+
+    def rerank(self, query, documents, top_k):
+        self.rerank_calls += 1
+        return list(reversed(documents))[:top_k]
+
+
+def _gate_test_store(tmp_path):
+    store = Chroma(
+        collection_name="chain_gate_test",
+        embedding_function=_GateEmbeddings(),
+        persist_directory=str(tmp_path / "chroma_db"),
+    )
+    store.add_texts(["tài liệu duy nhất"], metadatas=[{"source": "a.md", "content_hash": "h1"}])
+    return store
+
+
+def test_get_retriever_gate_threshold_none_preserves_always_rerank_behavior(tmp_path, monkeypatch):
+    """Mac dinh reranker_gate_threshold=None phai GIU NGUYEN hanh vi cu:
+    luon goi reranker khi use_reranker=True, bat ke dense confidence cao
+    hay thap - khong doi hanh vi cho nguoi chua tung bat gate."""
+    monkeypatch.setattr(settings, "use_reranker", True)
+    monkeypatch.setattr(settings, "use_hybrid_search", False)
+    monkeypatch.setattr(settings, "reranker_gate_threshold", None)
+
+    fake = _CountingFakeReranker()
+    monkeypatch.setattr(chain_module, "Reranker", lambda model_name=None: fake)
+
+    store = _gate_test_store(tmp_path)
+    retriever = get_retriever(store)
+    retriever.invoke("câu hỏi giống hệt tài liệu")  # confidence se rat cao neu gate bat
+
+    assert fake.rerank_calls == 1
+
+
+def test_get_retriever_skips_reranker_when_dense_confidence_above_threshold(tmp_path, monkeypatch):
+    """Gate BAT + dense confidence >= nguong (cau hoi giong het tai lieu
+    duy nhat trong store) -> KHONG goi reranker, tiet kiem latency dung nhu
+    thiet ke (xem app/config.py::reranker_gate_threshold)."""
+    monkeypatch.setattr(settings, "use_reranker", True)
+    monkeypatch.setattr(settings, "use_hybrid_search", False)
+    monkeypatch.setattr(settings, "reranker_gate_threshold", 0.5)
+
+    fake = _CountingFakeReranker()
+    monkeypatch.setattr(chain_module, "Reranker", lambda model_name=None: fake)
+
+    store = _gate_test_store(tmp_path)
+    retriever = get_retriever(store)
+    retriever.invoke("câu hỏi giống hệt tài liệu")
+
+    assert fake.rerank_calls == 0
+
+
+def test_get_retriever_still_reranks_when_dense_confidence_below_threshold(tmp_path, monkeypatch):
+    """Gate BAT + dense confidence < nguong (cau hoi lac de hoan toan so
+    voi tai lieu duy nhat trong store) -> VAN goi reranker, vi dense mo ho/
+    khong dang tin, dung y thiet ke gate (chi bo qua khi THUC SU tu tin)."""
+    monkeypatch.setattr(settings, "use_reranker", True)
+    monkeypatch.setattr(settings, "use_hybrid_search", False)
+    monkeypatch.setattr(settings, "reranker_gate_threshold", 0.5)
+
+    fake = _CountingFakeReranker()
+    monkeypatch.setattr(chain_module, "Reranker", lambda model_name=None: fake)
+
+    store = _gate_test_store(tmp_path)
+    retriever = get_retriever(store)
+    retriever.invoke("câu hỏi hoàn toàn khác chủ đề")
+
+    assert fake.rerank_calls == 1
+
+
+def test_get_retriever_gate_falls_back_to_rerank_when_store_lacks_scores(tmp_path, monkeypatch):
+    """Store khong ho tro similarity_search_with_relevance_scores (vd test
+    double/store cu) -> dense_search_with_scores() tra ve [] -> gate phai
+    AN TOAN giu active_reranker = reranker (van rerank), khong doan mu bo
+    qua reranker khi khong co diem de xet."""
+    monkeypatch.setattr(settings, "use_reranker", True)
+    monkeypatch.setattr(settings, "use_hybrid_search", False)
+    monkeypatch.setattr(settings, "reranker_gate_threshold", 0.5)
+
+    fake = _CountingFakeReranker()
+    monkeypatch.setattr(chain_module, "Reranker", lambda model_name=None: fake)
+
+    fake_docs = [Document(page_content="a", metadata={"source": "a.md", "content_hash": "h1"})]
+
+    class _NoScoreStore:
+        def as_retriever(self, search_kwargs=None):
+            return RunnableLambda(lambda q: fake_docs)
+
+        def get(self, include=None):
+            return {"documents": [], "metadatas": []}
+
+        def similarity_search_with_relevance_scores(self, query, k):
+            raise NotImplementedError
+
+    retriever = get_retriever(_NoScoreStore())
+    retriever.invoke("bất kỳ")
+
+    assert fake.rerank_calls == 1
+
+
 def test_refresh_bm25_corpus_forces_rebuild_on_next_retriever_call(tmp_path):
     store = _store_with_docs(tmp_path, [("nội dung A", "a.md")])
     get_retriever(store)  # build lan 1, luu vao cache
