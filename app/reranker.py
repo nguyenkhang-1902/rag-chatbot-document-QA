@@ -40,7 +40,9 @@ class Reranker:
         if self._model is None:
             from sentence_transformers import CrossEncoder  # import cham, can torch - chi import khi thuc su dung
 
-            self._model = CrossEncoder(self.model_name)
+            from app.device import resolve_device
+
+            self._model = CrossEncoder(self.model_name, device=resolve_device())
         return self._model
 
     def rerank(self, query: str, documents: list[Document], top_k: int) -> list[Document]:

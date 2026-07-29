@@ -1,6 +1,18 @@
 chroma_db/
 data/raw/*
 !data/raw/.gitkeep
+
+# Luoi an toan: KHONG BAO GIO commit private key/chung chi vao repo cong khai.
+# (Da tung suyt xay ra: ssh-keygen chay tu thu muc repo, khi nhap ten file thay
+# vi nhan Enter se ghi key thang vao day.) Key phai nam o ~/.ssh, khong phai
+# trong repo - day chi la lop chan cuoi cung phong khi lo tay.
+id_rsa
+id_ed25519
+id_ecdsa
+*.pem
+*.ppk
+key
+key.pub
 __pycache__/
 *.pyc
 .env
@@ -12,5 +24,11 @@ __pycache__/
 tests/fixtures/case6/
 scripts/quality_fixtures/gold_set_zalo.json
 scripts/_bench_latency_result.json
+scripts/_bm25_profile_result.json
 scripts/quality_fixtures/_zalo_recall_checkpoint.json
 scripts/quality_fixtures/_zalo_recall_result.json
+# Checkpoint LLM-judge (~45KB/file, chi de resume khi chay do dang) - KHONG
+# ignore _llm_judge_summary.json (455 bytes): day la nguon so lieu goc cua
+# muc 8.2 trong hardware-upgrade-benchmark-report.md, co y commit de nguoi
+# doc doi chieu duoc con so trong bao cao voi output that.
+scripts/quality_fixtures/_llm_judge_checkpoint_*.json

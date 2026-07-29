@@ -140,5 +140,19 @@ Verify: 4 test mới trong `tests/test_chain.py` (ngưỡng `None` giữ hành v
 
 **Không làm (theo yêu cầu, chỉ ghi nhận là khuyến nghị):** Parent-Document Retriever + table/FAQ parser cho vấn đề chunking cắt ngang bảng — chưa có bằng chứng thật (ticket/gold-set) trên project này cho thấy đây là vấn đề đang xảy ra, và việc migrate VectorDB (Qdrant/Milvus) khi scale — corpus hiện tại (2.000 văn bản) còn xa ngưỡng cần thiết.
 
+## 8. Tái lập kết quả trên máy khác (2026-07-28)
+
+Chạy lại toàn bộ pipeline (`fetch_zalo_legal_corpus.py --subset-size 2000` → `app.ingest` → `eval_zalo_recall.py`) trên một máy Windows khác (máy mới của người dùng, CPU-only, không GPU) để kiểm tra khả năng tái lập của số liệu ở mục 6. Corpus tải lại được **1.991/2.000 văn bản** (vài văn bản rỗng bị bỏ qua khi ghi — cùng cơ chế lọc `_write_doc()` bỏ text rỗng như lần chạy gốc), 5.948 chunk sau dedup.
+
+| Chiến lược | Recall@4 (gốc, mục 6) | Recall@4 (tái lập) | MRR (gốc) | MRR (tái lập) |
+|---|---|---|---|---|
+| Dense-only | 94.1% (746/793) | 93.3% (740/793) | 0.863 | 0.858 |
+| Hybrid (BM25 + dense, RRF) | 96.0% (761/793) | 95.5% (757/793) | 0.868 | 0.867 |
+| Hybrid + Reranker | 97.6% (774/793) | 97.7% (775/793) | 0.904 | 0.906 |
+
+Nhận xét: số liệu tái lập lệch trong khoảng ±0.8 điểm % so với bản gốc — chênh lệch nhỏ, hợp lý do khác biệt máy/phiên bản thư viện (không chạy lại được `--restart` với cùng seed dedup ngẫu nhiên tuyệt đối), không có chiến lược nào đảo thứ hạng xếp loại. Kết luận ở mục 6 (Hybrid+Reranker tốt nhất, đánh đổi latency ~3 lần) vẫn đúng trên máy khác.
+
+**Thời gian chạy `eval_zalo_recall.py` trên máy này (CPU-only, không GPU, không phản ánh p95 latency runtime ở mục 6 vốn đo trên máy khác):** Dense-only 66.9s, Hybrid 83.3s — nhưng Hybrid+Reranker mất **~2 giờ 42 phút** (9.707s) cho 793 câu, tức trung bình ~12.2s/câu chỉ riêng bước rerank tuần tự từng câu hỏi trong vòng lặp eval (không phải p95 phục vụ 1 câu hỏi qua API — số đó vẫn là 15.70s/câu ở mục 6). Chênh lệch lớn giữa 2 lần chạy (không có GPU trên cả 2 máy) cho thấy hiệu năng CPU đơn nhân/đa nhân giữa các máy "mạnh hơn" trên giấy tờ không nhất thiết tịnh tiến với tốc độ suy luận cross-encoder — cần benchmark riêng nếu định dùng reranker mặc định ở môi trường mới, không giả định.
+
 ---
 [← Về index](../case-studies/index.md)

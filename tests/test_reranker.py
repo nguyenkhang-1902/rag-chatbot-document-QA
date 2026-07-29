@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from langchain_core.documents import Document
 
 from app.reranker import Reranker
@@ -51,3 +53,11 @@ def test_rerank_top_k_larger_than_documents_returns_all():
     result = reranker.rerank("nghỉ phép năm", docs, top_k=5)
 
     assert len(result) == 1
+
+
+def test_get_model_loads_cross_encoder_on_resolved_device():
+    reranker = Reranker()
+    with patch("sentence_transformers.CrossEncoder") as MockCrossEncoder, \
+         patch("app.device.resolve_device", return_value="cuda"):
+        reranker._get_model()
+        MockCrossEncoder.assert_called_once_with(reranker.model_name, device="cuda")

@@ -268,3 +268,55 @@ def test_ingest_deduplicates_exact_same_content_across_files(tmp_path, monkeypat
     assert report["chunks_deduplicated"] == 1
     all_docs = store.get()
     assert len(all_docs["ids"]) == 1  # chi 1 chunk duoc embed, khong phai 2
+
+def test_ingest_keeps_old_chunks_when_changed_file_fails_to_reparse(tmp_path, monkeypatch):
+    """Fix rang buoc concurrent-ingest: neu 1 file DA ingest thanh cong bi
+    sua (hash doi) nhung ban MOI load lai LOI (vd .docx bi hong khi luu),
+    khong duoc xoa mat chunk CU. Truoc fix: ingest() xoa chunk cu NGAY luc
+    biet file 'doi' (hash khac), TRUOC khi biet load lai co thanh cong hay
+    khong - file loi mat sach noi dung cho toi khi fix va ingest lai thanh
+    cong. Sau fix: chi xoa chunk cu SAU khi chunk moi da them thanh cong,
+    va bo qua xoa hoan toan voi file nam trong failed_paths."""
+    data_dir, manifest_path, store = _setup_incremental_env(tmp_path, monkeypatch)
+    d = docx.Document()
+    d.add_paragraph("Chính sách A bản đầu còn đúng.")
+    a_path = data_dir / "a.docx"
+    d.save(str(a_path))
+    ingest(str(data_dir), manifest_path=manifest_path)
+    assert store.get(where={"source": "a.docx"})["ids"] != []
+
+    a_path.write_bytes(b"khong con la file docx hop le nua")  # hash doi, load se loi
+    report = ingest(str(data_dir), manifest_path=manifest_path)
+
+    assert report["files_failed"] == 1
+    assert store.get(where={"source": "a.docx"})["ids"] != []  # van con chunk CU, khong bi xoa mat
+
+def test_ingest_clears_semantic_cache_after_content_change(tmp_path, monkeypatch):
+    """Semantic cache (app/chain.py) khong tu biet noi dung nguon vua doi -
+    ingest() phai chu dong goi clear_semantic_cache() sau khi co thay doi
+    that (file moi/doi/xoa), tranh cau hoi tuong duong an cache SAI sau khi
+    du lieu da cap nhat."""
+    data_dir, manifest_path, _store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "a.md").write_text("Nội dung A.", encoding="utf-8")
+
+    calls = {"n": 0}
+    monkeypatch.setattr(
+        "app.chain.clear_semantic_cache", lambda: calls.__setitem__("n", calls["n"] + 1)
+    )
+
+    ingest(str(data_dir), manifest_path=manifest_path)
+
+    assert calls["n"] == 1
+
+def test_ingest_does_not_clear_semantic_cache_when_nothing_changed(tmp_path, monkeypatch):
+    data_dir, manifest_path, _store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "a.md").write_text("Nội dung A.", encoding="utf-8")
+    ingest(str(data_dir), manifest_path=manifest_path)  # lan 1: co thay doi that
+
+    calls = {"n": 0}
+    monkeypatch.setattr(
+        "app.chain.clear_semantic_cache", lambda: calls.__setitem__("n", calls["n"] + 1)
+    )
+    ingest(str(data_dir), manifest_path=manifest_path)  # lan 2: khong gi doi (skip unchanged)
+
+    assert calls["n"] == 0

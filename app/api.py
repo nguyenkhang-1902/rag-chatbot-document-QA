@@ -3,6 +3,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.chain import answer as chain_answer
+from app.chain import clear_semantic_cache, refresh_bm25_corpus
 from app.chain import stream_answer as chain_stream_answer
 
 app = FastAPI(title="RAG Chatbot Simple")
@@ -31,3 +32,24 @@ def chat_stream(request: ChatRequest):
     thuong) - danh doi don gian de giu response streaming la text thuan,
     khong phai lam giao thuc SSE/JSON-lines rieng cho phien ban dau."""
     return StreamingResponse(chain_stream_answer(request.question), media_type="text/plain")
+
+@app.post("/admin/reindex")
+def reindex():
+    """Goi TU BEN NGOAI (qua HTTP) sau khi app/ingest.py::ingest() chay xong
+    - ingest la 1 tien trinh CLI rieng (`python -m app.ingest`), KHONG chia
+    se RAM voi tien trinh server dang chay uvicorn nay, nen goi ham cung
+    process trong ingest() (refresh_bm25_corpus()) KHONG co tac dung gi len
+    server dang phuc vu chatbot. Endpoint nay la cau noi qua HTTP de "bao"
+    cho dung tien trinh server can lam moi cache.
+
+    Lam 2 viec: (1) invalidate BM25 corpus cache (dang cu, thieu chunk vua
+    ingest o nhanh tu khoa cua hybrid search - xem app/hybrid_retriever.py),
+    (2) xoa semantic cache (co the dang giu cau tra loi SAI theo noi dung
+    CU - xem app/chain.py::clear_semantic_cache). KHONG dung reset_vectorstore_
+    cache(): Chroma tu doc du lieu moi nhat tu dia moi lan query (khong
+    phai snapshot cache nhu BM25/semantic cache), nen khong can reload lai -
+    reload lai embedding model (BGE-m3) se ton chi phi khong can thiet va
+    tung gay crash native tren Windows khi lam sai (xem app/vectorstore.py)."""
+    refresh_bm25_corpus()
+    clear_semantic_cache()
+    return {"status": "reindexed"}

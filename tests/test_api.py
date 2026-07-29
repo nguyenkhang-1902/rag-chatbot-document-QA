@@ -35,3 +35,16 @@ def test_chat_stream_returns_concatenated_chunks():
     assert resp.status_code == 200
     assert resp.text == "Nhân viên được nghỉ 12 ngày."
     mock_stream.assert_called_once_with("Chính sách nghỉ phép?")
+
+def test_admin_reindex_refreshes_bm25_and_clears_semantic_cache():
+    """Endpoint goi qua HTTP tu script ingest rieng (khac tien trinh voi
+    server) de bao lam moi cache - xem app/api.py::reindex."""
+    with patch("app.api.refresh_bm25_corpus") as mock_refresh, patch(
+        "app.api.clear_semantic_cache"
+    ) as mock_clear:
+        resp = client.post("/admin/reindex")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "reindexed"}
+    mock_refresh.assert_called_once()
+    mock_clear.assert_called_once()

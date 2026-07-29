@@ -191,9 +191,9 @@ def ingest(
 
     store = get_vectorstore()
 
-    for rel_path in changed_paths + removed_paths:
-        _delete_chunks_for_source(store, rel_path)
-
+    # Xoa chunk CU cua file da doi/xoa duoc doi xuong PHIA DUOI (sau khi da
+    # them xong chunk MOI), khong con xoa NGAY tai day nhu truoc - xem giai
+    # thich chi tiet o khoi code phia sau ("Xoa SAU khi da them...").
     documents = []
     failures = []
     for rel_path in to_process:
@@ -261,7 +261,13 @@ def ingest(
         # "field = None".
         for chunk in chunks:
             chunk.metadata = {k: v for k, v in chunk.metadata.items() if v is not None}
-        store.add_documents(chunks)
+        # store.add_documents() ghi thang xuong Chroma._collection.upsert() ma
+        # khong tu chia batch (khac update_documents() cua cung thu vien) - corpus
+        # lon (vd benchmark Zalo ~2.000 van ban) sinh ra so chunk vuot qua gioi han
+        # SQLite backend (max_batch_size, vd 5461) neu ghi 1 lan, nen phai tu chia.
+        max_batch_size = store._collection._client.get_max_batch_size()
+        for i in range(0, len(chunks), max_batch_size):
+            store.add_documents(chunks[i : i + max_batch_size])
         # BM25 corpus (app/chain.py, dung cho hybrid search) cache toan bo
         # chunk tai thoi diem build - phai bao invalidate sau khi them
         # chunk moi, neu khong query tiep theo van dung index CU (thieu
@@ -272,6 +278,38 @@ def ingest(
         from app.chain import refresh_bm25_corpus
 
         refresh_bm25_corpus()
+
+    # Xoa chunk CU cua file da doi/xoa SAU KHI da them xong chunk MOI (dao
+    # nguoc thu tu so voi truoc day - truoc day xoa cu NGAY o dau ham, TRUOC
+    # khi load/dedup/embed xong, tao ra 1 khoang thoi gian (dai bang ca thoi
+    # gian xu ly dot ingest nay) ma store KHONG CO chunk nao cua file do -
+    # user hoi dung luc do se khong tim thay tai lieu o CA 2 ban, du ban cu
+    # van con dung). Them-truoc-xoa-sau AN TOAN voi dedup: find_exact_
+    # duplicates()/find_semantic_duplicates() (app/dedup.py) da CHU DONG
+    # loai tru so sanh CUNG source (existing_sources.discard(source), filter
+    # source $ne khi query store) - nen chunk MOI khong bi nham la "trung
+    # lap voi chinh ban CU cua no" trong khoang thoi gian ca 2 ban cung ton
+    # tai. Doi lai: co 1 khoang ngan CA 2 ban (cu + moi) cung xuat hien
+    # trong ket qua retrieval - chap nhan duoc, tot hon la khong tim thay gi.
+    #
+    # Rieng file trong failed_paths (doi nhung load lai LOI - vd .docx bi
+    # hong khi luu lai): KHONG xoa chunk cu - giu nguyen de con tra loi
+    # duoc trong luc cho fix, dung nguyen tac voi manifest ben duoi (khong
+    # danh dau file loi, lan ingest sau tu dong thu lai).
+    for rel_path in changed_paths + removed_paths:
+        if rel_path in failed_paths:
+            continue
+        _delete_chunks_for_source(store, rel_path)
+
+    if to_process or removed_paths:
+        # Semantic cache (app/chain.py) khong tu biet noi dung nguon vua
+        # doi - phai chu dong xoa sau MOI lan ingest co thay doi that (file
+        # moi/doi/xoa), tranh tra loi cache CU sai noi dung cho cau hoi
+        # tuong duong hoi sau khi du lieu da cap nhat. Import cuc bo, cung
+        # ly do voi refresh_bm25_corpus() o tren.
+        from app.chain import clear_semantic_cache
+
+        clear_semantic_cache()
 
     for rel_path in to_process:
         if rel_path in failed_paths:
@@ -303,6 +341,10 @@ def ingest(
     return report
 
 if __name__ == "__main__":
+    # Console Windows mac dinh dung codepage cp1252 (khong stdout.encoding
+    # UTF-8 nhu tren Linux/Mac) - crash ngay khi print() gap dau tieng Viet
+    # (vd "Đã") du terminal/redirect co ho tro UTF-8 that hay khong.
+    sys.stdout.reconfigure(encoding="utf-8")
     root = sys.argv[1] if len(sys.argv) > 1 else "data/raw"
     force = "--force" in sys.argv[2:]
     report = ingest(root, force=force)

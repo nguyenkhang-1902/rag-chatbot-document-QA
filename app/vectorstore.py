@@ -2,6 +2,7 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_chroma import Chroma
 
 from app.config import settings
+from app.device import resolve_device
 
 # Cache instance BGE-m3/Chroma o cap module - PHAT HIEN THUC TE (2026-07-24,
 # xem docs/engineering/reports/technical-reports/retrieval-serving-optimization-report.md): truoc day get_embeddings()/get_vectorstore() tao MOI
@@ -21,7 +22,10 @@ def get_embeddings() -> HuggingFaceEmbeddings:
     reset_vectorstore_cache() nếu cần buộc tải lại (vd đổi model runtime,
     hoặc cô lập giữa các test)."""
     if _embeddings_cache["instance"] is None:
-        _embeddings_cache["instance"] = HuggingFaceEmbeddings(model_name=settings.embedding_model)
+        _embeddings_cache["instance"] = HuggingFaceEmbeddings(
+            model_name=settings.embedding_model,
+            model_kwargs={"device": resolve_device()},
+        )
     return _embeddings_cache["instance"]
 
 def get_vectorstore(embeddings=None) -> Chroma:

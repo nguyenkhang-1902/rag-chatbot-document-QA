@@ -458,6 +458,39 @@ def test_stream_answer_yields_chunks_and_populates_cache(tmp_path, monkeypatch):
     assert "".join(second) == "Trả lời stream"
 
 
+def test_clear_semantic_cache_empties_existing_cache_instance(tmp_path, monkeypatch):
+    from app.chain import clear_semantic_cache
+
+    store = Chroma(
+        collection_name="chain_clear_cache_test",
+        embedding_function=_CacheFixedVectors(),
+        persist_directory=str(tmp_path / "chroma_db"),
+    )
+    store.add_texts(["nội dung bất kỳ"], metadatas=[{"source": "a.md", "content_hash": "h1"}])
+
+    monkeypatch.setattr(chain_module, "get_vectorstore", lambda: store)
+    monkeypatch.setattr(settings, "use_hybrid_search", False)
+    monkeypatch.setattr(settings, "use_semantic_cache", True)
+    monkeypatch.setattr(
+        chain_module, "get_llm", lambda: FakeListLLM(responses=["Trả lời 1", "Trả lời 2"])
+    )
+
+    answer("nghỉ phép bao nhiêu ngày một năm")  # tao 1 entry trong cache
+    assert len(chain_module._semantic_cache_holder["cache"]) == 1
+
+    clear_semantic_cache()
+
+    assert len(chain_module._semantic_cache_holder["cache"]) == 0
+
+
+def test_clear_semantic_cache_noop_when_cache_never_built():
+    from app.chain import clear_semantic_cache
+
+    assert chain_module._semantic_cache_holder["cache"] is None
+    clear_semantic_cache()  # khong duoc crash du cache chua tung duoc tao
+    assert chain_module._semantic_cache_holder["cache"] is None
+
+
 def test_get_llm_passes_num_ctx():
     # Doc truc tiep tu settings (thay vi hardcode ten model) - tranh test
     # bi lech khoi .env that (phat hien: .env dang dat qwen2.5:3b-instruct

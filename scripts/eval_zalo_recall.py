@@ -34,7 +34,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app.config import settings
-from app.hybrid_retriever import build_bm25_corpus, hybrid_search
+from app.hybrid_retriever import build_bm25_corpus, dense_search_with_scores, hybrid_search
 from app.reranker import Reranker
 from app.vectorstore import get_vectorstore
 
@@ -122,6 +122,15 @@ def main():
     parser.add_argument("--no-rerank", action="store_true")
     parser.add_argument("--limit", type=int, default=None, help="Chi do tren N cau hoi dau (mac dinh: het 818 cau, co the lau)")
     parser.add_argument("--restart", action="store_true", help="Bo qua checkpoint cu, chay lai tu dau hoan toan")
+    parser.add_argument(
+        "--gate-thresholds", type=str, default=None,
+        help="Danh sach nguong reranker_gate_threshold cach nhau bang dau phay (vd '0.60,0.65,0.70') - "
+             "danh gia them 1 chien luoc 'Gated' cho MOI nguong, mo phong dung logic gate that trong "
+             "app/chain.py::get_retriever() (confidence dense top-1 >= nguong -> bo qua rerank, dung "
+             "thang ket qua hybrid; nguoc lai van rerank). Dung de hieu chinh settings.reranker_gate_"
+             "threshold bang du lieu Recall/MRR that thay vi doan (xem docs/engineering/plans/"
+             "2026-07-27-hardware-upgrade-benchmark-design.md Phase 1)."
+    )
     args = parser.parse_args()
 
     with open(GOLD_SET_PATH, encoding="utf-8") as f:
@@ -180,6 +189,31 @@ def main():
                 return reranker.rerank(q, candidates, top_k=k)
 
             results.append(_evaluate(name3, _hybrid_rerank, gold, k, checkpoint))
+
+    if args.gate_thresholds:
+        if "bm25_corpus" not in dir():
+            bm25_corpus = build_bm25_corpus(store)
+        reranker = Reranker(settings.reranker_model)
+
+        def _make_gated_retriever(threshold):
+            def _retrieve(q):
+                candidates = hybrid_search(store, bm25_corpus, q, k=fetch_k, fetch_k=fetch_k)
+                top_scored = dense_search_with_scores(store, q, k=1)
+                if top_scored and top_scored[0][2] >= threshold:
+                    return candidates[:k]  # dense du tin, bo qua rerank - giong app/chain.py::get_retriever()
+                return reranker.rerank(q, candidates, top_k=k)
+            return _retrieve
+
+        for threshold_str in args.gate_thresholds.split(","):
+            threshold = float(threshold_str.strip())
+            name_gate = f"4. Gated (threshold={threshold:.2f})"
+            if name_gate in checkpoint["completed"]:
+                print(f"[skip - da xong] {name_gate}")
+                results.append(checkpoint["completed"][name_gate])
+            else:
+                results.append(
+                    _evaluate(name_gate, _make_gated_retriever(threshold), gold, k, checkpoint)
+                )
 
     print("\n=== TOM TAT (Recall@k that, benchmark that, ghi thang vao CV duoc) ===")
     for r in results:

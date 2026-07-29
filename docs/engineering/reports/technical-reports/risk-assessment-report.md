@@ -1,17 +1,17 @@
 # Báo cáo rủi ro — RAG Chatbot Document QA
 
-Ngày khởi tạo: 2026-07-22. Cập nhật trạng thái xử lý: 2026-07-25.
+Ngày khởi tạo: 2026-07-22. Cập nhật trạng thái xử lý: 2026-07-25, 2026-07-29 (Phase 1-3 nâng cấp phần cứng, xem `hardware-upgrade-benchmark-report.md`).
 Phạm vi: `rag-chatbot-simple` (LangChain + Chroma + Ollama). Số liệu ở mục 1-4 trích từ báo cáo thực tế bên ngoài (nguồn ở mục 9), tham khảo mức độ rủi ro điển hình của kiến trúc RAG nói chung — có ghi chú riêng phần nào đã đối chiếu/đo được thật trên chính project này.
 
 ## Tóm tắt trạng thái
 
 | Nhóm rủi ro | Trạng thái |
 |---|---|
-| 1. Quy mô dữ liệu (scale) | Chưa cần xử lý — corpus hiện tại (2.000 văn bản) còn xa ngưỡng rủi ro (Chroma ~1 triệu vector) |
-| 2. Retrieval — tốc độ & chất lượng | Đã xử lý phần lớn — Hybrid search + Reranker (đo Recall/MRR thật) + confidence-gated reranker (code+test, ngưỡng chưa hiệu chỉnh bằng dữ liệu thật) |
+| 1. Quy mô dữ liệu (scale) | Chưa cần xử lý ở tầng Chroma (corpus ~10.000 văn bản, còn xa ngưỡng 1 triệu vector) — nhưng **đã đo thật + root-cause xong** rủi ro BM25 (mục lỗi #8) và xác nhận accuracy tự giảm khi corpus lớn hơn, xem `hardware-upgrade-benchmark-report.md` |
+| 2. Retrieval — tốc độ & chất lượng | Đã xử lý phần lớn — Hybrid search + Reranker (đo Recall/MRR thật, cả CPU và GPU) + confidence-gated reranker (**đã thử hiệu chỉnh bằng dữ liệu thật — kết luận không hiệu quả, giữ nguyên tắt**) |
 | 3. Chất lượng dữ liệu đầu vào & phát hiện lỗi | Đã xử lý đầy đủ — 6/6 mục có code + test |
 | 4. Bảo mật | Đã xử lý 1 lớp phòng thủ (injection_guard + pii_guard + prompt hardening) — **chưa triệt để, còn là rủi ro cao nhất** |
-| 5. Rủi ro vận hành phát sinh khi implement (không có trong khảo sát gốc) | Đã xử lý 3/4, 1 mục còn theo dõi |
+| 5. Rủi ro vận hành phát sinh khi implement (không có trong khảo sát gốc) | Đã xử lý 4/4 — chi phí reranker trên GPU đã kiểm chứng thật (~7.7x nhanh hơn CPU) |
 
 ## 1. Nhóm rủi ro: Quy mô dữ liệu (scale)
 
@@ -19,7 +19,11 @@ Phạm vi: `rag-chatbot-simple` (LangChain + Chroma + Ollama). Số liệu ở m
 - ChromaDB là single-node — ở khoảng 1 triệu vector bắt đầu gặp timeout/connection issue dưới tải đồng thời.
 - Index HNSW cần rebuild định kỳ nếu xoá/update tài liệu nhiều — entry bị xoá không giảm memory footprint.
 
-**Đối chiếu thực tế:** corpus hiện tại (case 12/báo cáo retrieval) là 2.000 văn bản — còn cách xa ngưỡng 1 triệu vector nêu trên, chưa chạm rủi ro Chroma single-node. Tuy nhiên đã phát hiện 1 dấu hiệu liên quan: chi phí build/tra cứu BM25 index tăng theo quy mô corpus, đủ để triệt tiêu phần lợi ích của semantic cache đo được ở quy mô nhỏ (p95 Hybrid+Cache nhanh hơn baseline 25.7% ở ~450 văn bản, nhưng gần như bằng baseline ở 2.000 văn bản) — chưa root-cause dứt điểm bằng profiling, xem `retrieval-serving-optimization-report.md` mục lỗi #8. Cần theo dõi tiếp khi corpus lớn hơn.
+**Đối chiếu thực tế:** corpus đã scale lên ~10.000 văn bản (`hardware-upgrade-benchmark-report.md`, Phase 2, 2026-07-29) — vẫn còn xa ngưỡng 1 triệu vector nêu trên, chưa chạm rủi ro Chroma single-node.
+
+**Đã root-cause xong (2026-07-29) — chi phí BM25 tăng theo corpus size:** đo trực tiếp bằng `scripts/profile_bm25.py` ở 2 quy mô (5.948 chunk vs 28.882 chunk, tăng 4.86 lần) — chi phí lookup mỗi câu hỏi tăng **8.60 lần** (16.79ms → 144.35ms), tức tăng NHANH HƠN tuyến tính so với corpus size. Xác nhận nguyên nhân: `BM25Okapi` (thư viện `rank_bm25`) là linear scan trên toàn bộ corpus mỗi lần gọi, không có cấu trúc chỉ mục xấp xỉ (ANN) như Chroma HNSW. Đây chính là nguyên nhân lỗi #8 (`retrieval-serving-optimization-report.md`) — BM25 "ăn" lợi ích cache khi corpus lớn. Chưa sửa (persist ra đĩa không giải quyết được vì vấn đề là thuật toán lookup, không phải chi phí build) — khuyến nghị tương lai: thay `BM25Okapi` bằng backend có chỉ mục thật nếu corpus tiếp tục scale.
+
+**Đã đo thật (2026-07-29) — accuracy tự giảm khi corpus lớn hơn (xác nhận bullet đầu tiên ở trên bằng số liệu CHÍNH project này, không chỉ trích báo cáo ngoài):** Recall@4 giảm 4.4-6.3 điểm % ở cả 3 chiến lược retrieval khi corpus tăng từ ~2k lên ~10k văn bản (Dense-only 93.6%→87.3%, Hybrid 95.5%→89.7%, Hybrid+Reranker 97.7%→93.3%) — cùng máy, cùng 793 câu hỏi, chỉ đổi quy mô corpus. Xem bảng đầy đủ ở `hardware-upgrade-benchmark-report.md` mục 7.1.
 
 ## 2. Nhóm rủi ro: Retrieval — tốc độ & chất lượng
 
@@ -33,7 +37,9 @@ Phạm vi: `rag-chatbot-simple` (LangChain + Chroma + Ollama). Số liệu ở m
 
 **Còn mở, chưa xử lý riêng:** câu hỏi ngắn/mơ hồ, chunking cắt ngang bảng/nội dung FAQ (đề xuất Parent-Document Retriever + table parser — chưa implement, xem mục 8).
 
-**Đã xử lý thêm (2026-07-25) — confidence-gated reranker:** thêm `settings.reranker_gate_threshold` (mặc định `None` = giữ nguyên hành vi cũ, luôn rerank khi bật) — khi đặt giá trị VÀ reranker đang bật, chỉ thực sự gọi reranker khi điểm confidence dense retrieval (top-1, qua `dense_search_with_scores()`) dưới ngưỡng; confidence cao thì bỏ qua reranker, dùng thẳng kết quả hybrid để tiết kiệm latency (p95 đo thật tăng ~3 lần khi luôn rerank — xem mục 5 và `retrieval-serving-optimization-report.md`). Code + 4 test (`tests/test_chain.py`: threshold=None giữ hành vi cũ, confidence cao bỏ qua reranker, confidence thấp vẫn rerank, store không hỗ trợ điểm thì an toàn fallback về luôn rerank). **Chưa hiệu chỉnh ngưỡng bằng dữ liệu thật** — 0.65-0.78 chỉ là đề xuất ban đầu, cần chạy lại `scripts/eval_zalo_recall.py --restart` trên máy có Ollama/BGE-m3/reranker thật để chọn ngưỡng không làm giảm Recall/MRR trước khi dùng production.
+**Đã xử lý thêm (2026-07-25) — confidence-gated reranker:** thêm `settings.reranker_gate_threshold` (mặc định `None` = giữ nguyên hành vi cũ, luôn rerank khi bật) — khi đặt giá trị VÀ reranker đang bật, chỉ thực sự gọi reranker khi điểm confidence dense retrieval (top-1, qua `dense_search_with_scores()`) dưới ngưỡng; confidence cao thì bỏ qua reranker, dùng thẳng kết quả hybrid để tiết kiệm latency (p95 đo thật tăng ~3 lần khi luôn rerank — xem mục 5 và `retrieval-serving-optimization-report.md`). Code + 4 test (`tests/test_chain.py`: threshold=None giữ hành vi cũ, confidence cao bỏ qua reranker, confidence thấp vẫn rerank, store không hỗ trợ điểm thì an toàn fallback về luôn rerank).
+
+**Đã hiệu chỉnh bằng dữ liệu thật (2026-07-29) — KẾT LUẬN: gate không hiệu quả, giữ nguyên `None`.** Chạy `scripts/eval_zalo_recall.py --restart --gate-thresholds 0.60,...` trên máy có GPU/BGE-m3/reranker thật: threshold=0.60 cho Recall@4/MRR gần như y hệt luôn-rerank (97.6% vs 97.7%, 774 vs 775 hit) nhưng **chậm hơn ~4.2 lần** (5271.7s vs 1254.9s cho 793 câu) thay vì nhanh hơn — **root-cause đã xác minh:** điểm confidence dense (`similarity_search_with_relevance_scores()`) KHÔNG phải cosine similarity chuẩn hoá về [0,1] như tên gọi gợi ý — cảnh báo trong `pytest` cho giá trị `-0.41421356237309537`, đúng bằng `1 − √2`, tức thang điểm có dạng `1 − khoảng_cách_L2` (2 vector đơn vị trực giao → L2 = √2 → relevance âm). Miền giá trị thật xấp xỉ `[−0.41, 1]` và bị nén mạnh về phía dưới với các cặp liên quan vừa phải, nên ngưỡng cố định 0.60 gần như không bao giờ đạt được — gate chỉ thêm chi phí tính điểm mà không bỏ qua được lần rerank nào đáng kể. Dừng sweep sau 1 điểm dữ liệu (chi phí ~7-8 giờ cho 5 mức còn lại không tương xứng lợi ích). **Giữ `reranker_gate_threshold=None`** — không đặt default mới. Chi tiết: `hardware-upgrade-benchmark-report.md` mục 5.
 
 ## 3. Nhóm rủi ro: Chất lượng dữ liệu đầu vào & phát hiện lỗi
 
@@ -61,7 +67,7 @@ Phạm vi: `rag-chatbot-simple` (LangChain + Chroma + Ollama). Số liệu ở m
 ## 5. Rủi ro vận hành phát sinh khi implement (không có trong khảo sát gốc mục 1-4)
 
 - **Model bị tải lại mỗi request gây crash native trên Windows** (0xC0000005) — `HuggingFaceEmbeddings`/`CrossEncoder` (BGE-m3, reranker) không được cache, tái tạo mỗi lần gọi `answer()`. Đã sửa bằng cache cấp module (`retrieval-serving-optimization-report.md` mục lỗi #3, #4).
-- **Chi phí reranker (cross-encoder) cao hơn nhiều so với ước tính ban đầu** — p95 latency tăng ~3 lần khi bật reranker (5.09s → 15.70s) trên máy CPU-only, dù chỉ chấm ~20 ứng viên. Đã đo thật, xử lý bằng cách để tắt mặc định và tài liệu hoá bảng đánh đổi theo tình huống sử dụng — còn theo dõi (nghi vấn chi phí có giảm được với batch/GPU nhưng chưa kiểm chứng).
+- **Chi phí reranker (cross-encoder) cao hơn nhiều so với ước tính ban đầu** — p95 latency tăng ~3 lần khi bật reranker (5.09s → 15.70s) trên máy CPU-only, dù chỉ chấm ~20 ứng viên. Đã đo thật, xử lý bằng cách để tắt mặc định và tài liệu hoá bảng đánh đổi theo tình huống sử dụng. **Đã kiểm chứng với GPU (2026-07-29):** thêm `device="cuda"` cho `HuggingFaceEmbeddings`/`CrossEncoder` (`app/device.py`, fallback CPU nếu không có GPU) — đo thật trên cùng corpus/câu hỏi: riêng bước Hybrid+Reranker (embedding+BM25+rerank, không qua LLM) nhanh hơn **~7.7 lần** trên GPU (2h42m → 21 phút cho 793 câu). Xem `hardware-upgrade-benchmark-report.md` mục 4.
 - **Test suite phụ thuộc ngầm vào `.env` máy chạy** — rủi ro thuộc quy trình QA (không phải rủi ro runtime với người dùng cuối), phát hiện khi đổi cấu hình reranker khiến 6 test tự nhiên fail dù không ai chủ đích test hành vi đó. Đã sửa bằng cách ép giá trị mặc định qua fixture, không phụ thuộc `.env`.
 - **Dữ liệu benchmark ngoài (Zalo dataset) có 2 corpus-id trỏ cùng một nội dung** — gây lệch gold set khi tầng dedup exact-hash xoá đúng 1 bản trùng. Đã phát hiện qua coverage check (447/447 sau khi sửa), rủi ro chỉ ảnh hưởng số liệu benchmark, không ảnh hưởng người dùng thật.
 
@@ -81,9 +87,9 @@ Kết luận không đổi: RAG là lựa chọn mặc định cho ứng dụng 
 ## 8. Trạng thái xử lý theo thứ tự ưu tiên
 
 1. **Chất lượng dữ liệu & phát hiện lỗi (mục 3)** — ĐÃ XONG (code + test thật).
-2. **Retrieval — tốc độ & chất lượng (mục 2)** — ĐÃ XONG PHẦN LỚN (Hybrid + Reranker đo thật, confidence-gated reranker có code+test); còn mở: câu hỏi ngắn/mơ hồ, chunking cắt bảng/FAQ (đề xuất Parent-Document Retriever + Markdown/HTML table parser trước khi chunk — **chưa implement**, chỉ là khuyến nghị, chưa có bằng chứng thật trên project này chứng minh nó là vấn đề — không có ticket/gold-set nào ghi nhận lỗi do bảng bị cắt).
+2. **Retrieval — tốc độ & chất lượng (mục 2)** — ĐÃ XONG PHẦN LỚN (Hybrid + Reranker đo thật cả CPU/GPU, confidence-gated reranker đã hiệu chỉnh bằng dữ liệu thật — kết luận không hiệu quả, giữ tắt); còn mở: câu hỏi ngắn/mơ hồ, chunking cắt bảng/FAQ (đề xuất Parent-Document Retriever + Markdown/HTML table parser trước khi chunk — **chưa implement**, chỉ là khuyến nghị, chưa có bằng chứng thật trên project này chứng minh nó là vấn đề — không có ticket/gold-set nào ghi nhận lỗi do bảng bị cắt).
 3. **Bảo mật (mục 4)** — ĐÃ XỬ LÝ 1 LỚP (injection_guard + pii_guard + prompt hardening) — còn mở ở mức thấp hơn (pattern-based/prompt-level đều không triệt để 100%).
-4. **Quy mô dữ liệu (mục 1)** — CHƯA CẦN — corpus hiện tại còn xa ngưỡng rủi ro nêu trong khảo sát gốc; đề xuất Qdrant/Milvus khi scale lên 50K-100K văn bản chỉ là khuyến nghị tương lai, chưa cần hành động.
+4. **Quy mô dữ liệu (mục 1)** — CHƯA CẦN xử lý ở tầng Chroma — corpus hiện tại (~10.000 văn bản) còn xa ngưỡng rủi ro nêu trong khảo sát gốc; đề xuất Qdrant/Milvus khi scale lên 50K-100K văn bản chỉ là khuyến nghị tương lai, chưa cần hành động. Đã root-cause xong rủi ro BM25 (lỗi #8) và đo thật accuracy giảm theo corpus size — xem mục 1.
 
 ## 9. Nguồn tham khảo
 

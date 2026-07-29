@@ -178,6 +178,27 @@ def _get_semantic_cache(store):
     return _semantic_cache_holder["cache"]
 
 
+def clear_semantic_cache() -> None:
+    """Xoa toan bo entry trong semantic cache (khong xoa/tao lai instance) -
+    goi sau moi lan app/ingest.py::ingest() co thay doi noi dung THAT (file
+    moi/doi/xoa), qua endpoint POST /admin/reindex (app/api.py). Ly do can
+    ham nay: SemanticCache (app/semantic_cache.py) chi biet cau hoi moi
+    GIONG cau hoi cu toi muc nao (cosine similarity), KHONG tu biet noi dung
+    tra loi da cache co con dung voi du lieu nguon hien tai hay khong - neu
+    khong chu dong xoa, mot cau hoi tuong duong hoi SAU khi ingest van co
+    the an cache TRUOC khi ingest, tra ve cau tra loi sai theo du lieu cu ma
+    khong co dau hieu gi bao loi (khac BM25 stale chi lam giam chat luong
+    retrieval, cache stale lam SAI noi dung).
+
+    Neu cache chua tung duoc tao (instance con None, vd server moi khoi
+    dong, chua co request answer()/stream_answer() nao) thi khong lam gi -
+    khong co gi de xoa, va KHONG tu tao moi o day (khac _get_semantic_cache)
+    vi muc dich ham nay la don cache DANG CO, khong phai dam bao luc nao
+    cung co cache."""
+    if _semantic_cache_holder["cache"] is not None:
+        _semantic_cache_holder["cache"].clear()
+
+
 def build_chain(retriever, llm):
     """LCEL chain: retrieve 1 lần, trả về {'context', 'question', 'answer'} để vừa sinh
     câu trả lời vừa lấy được nguồn trích dẫn mà không phải gọi retriever 2 lần."""

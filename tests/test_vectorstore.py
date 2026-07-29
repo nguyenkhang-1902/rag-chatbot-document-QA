@@ -14,9 +14,16 @@ def _reset_cache():
 
 
 def test_get_embeddings_uses_configured_model_name():
-    with patch("app.vectorstore.HuggingFaceEmbeddings") as MockEmb:
+    with patch("app.vectorstore.HuggingFaceEmbeddings") as MockEmb, \
+         patch("app.vectorstore.resolve_device", return_value="cpu"):
         get_embeddings()
-        MockEmb.assert_called_once_with(model_name="BAAI/bge-m3")
+        MockEmb.assert_called_once_with(model_name="BAAI/bge-m3", model_kwargs={"device": "cpu"})
+
+def test_get_embeddings_uses_cuda_device_when_available():
+    with patch("app.vectorstore.HuggingFaceEmbeddings") as MockEmb, \
+         patch("app.vectorstore.resolve_device", return_value="cuda"):
+        get_embeddings()
+        MockEmb.assert_called_once_with(model_name="BAAI/bge-m3", model_kwargs={"device": "cuda"})
 
 def test_get_embeddings_caches_single_instance_across_calls():
     with patch("app.vectorstore.HuggingFaceEmbeddings") as MockEmb:

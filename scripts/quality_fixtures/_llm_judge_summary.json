@@ -1,0 +1,18 @@
+[
+  {
+    "generator_model": "qwen2.5:7b-instruct",
+    "judge_model": "qwen2.5:7b-instruct",
+    "n": 50,
+    "faithfulness_rate": 0.8297872340425532,
+    "avg_relevance": 4.02,
+    "elapsed_s": 1176.0050547122955
+  },
+  {
+    "generator_model": "qwen2.5:14b-instruct",
+    "judge_model": "qwen2.5:7b-instruct",
+    "n": 50,
+    "faithfulness_rate": 0.8222222222222222,
+    "avg_relevance": 3.9,
+    "elapsed_s": 3260.6825840473175
+  }
+]
