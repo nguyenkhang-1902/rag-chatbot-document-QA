@@ -23,18 +23,43 @@ def test_chat_rejects_missing_question():
     resp = client.post("/chat", json={})
     assert resp.status_code == 422
 
-def test_chat_stream_returns_concatenated_chunks():
-    def _fake_stream(question):
+def test_chat_stream_returns_concatenated_chunks_and_sources_header():
+    def _fake_chunks():
         yield "Nhân "
         yield "viên "
         yield "được nghỉ 12 ngày."
 
-    with patch("app.api.chain_stream_answer", side_effect=_fake_stream) as mock_stream:
+    with patch(
+        "app.api.prepare_stream_answer",
+        return_value=(["hr/leave.md"], _fake_chunks()),
+    ) as mock_prepare:
         resp = client.post("/chat/stream", json={"question": "Chính sách nghỉ phép?"})
 
     assert resp.status_code == 200
     assert resp.text == "Nhân viên được nghỉ 12 ngày."
-    mock_stream.assert_called_once_with("Chính sách nghỉ phép?")
+    assert resp.headers["x-sources"] == "hr/leave.md"
+    mock_prepare.assert_called_once_with("Chính sách nghỉ phép?")
+
+def test_chat_stream_sources_header_joins_multiple_sources_with_comma():
+    def _fake_chunks():
+        yield "Trả lời."
+
+    with patch(
+        "app.api.prepare_stream_answer",
+        return_value=(["a.md", "b.md"], _fake_chunks()),
+    ):
+        resp = client.post("/chat/stream", json={"question": "Câu hỏi bất kỳ?"})
+
+    assert resp.headers["x-sources"] == "a.md,b.md"
+
+def test_chat_stream_sources_header_empty_when_no_sources():
+    def _fake_chunks():
+        yield "Không tìm thấy trong tài liệu."
+
+    with patch("app.api.prepare_stream_answer", return_value=([], _fake_chunks())):
+        resp = client.post("/chat/stream", json={"question": "Câu hỏi bất kỳ?"})
+
+    assert resp.headers["x-sources"] == ""
 
 def test_admin_reindex_refreshes_bm25_and_clears_semantic_cache():
     """Endpoint goi qua HTTP tu script ingest rieng (khac tien trinh voi
