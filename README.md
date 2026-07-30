@@ -1,10 +1,52 @@
-# RAG Chatbot — Document QA (Local, Free)
+<a id="readme-top"></a>
+
+# 🤖 RAG Chatbot — Document QA (Local, Free)
+
+[![Python](https://img.shields.io/badge/python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Docker](https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
+[![CUDA](https://img.shields.io/badge/CUDA-GPU%20accelerated-76B900?logo=nvidia&logoColor=white)](app/device.py)
+[![Tests](https://img.shields.io/badge/tests-165%20passed-brightgreen)](docs/engineering/reports/technical-reports/hardware-upgrade-benchmark-report.md)
+[![Recall@4](https://img.shields.io/badge/Recall%404-97.7%25-blue)](docs/engineering/reports/technical-reports/hardware-upgrade-benchmark-report.md)
+[![License: MIT](https://img.shields.io/github/license/nguyenkhang-1902/rag-chatbot-document-QA)](LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/nguyenkhang-1902/rag-chatbot-document-QA)](https://github.com/nguyenkhang-1902/rag-chatbot-document-QA/commits/master)
 
 RAG chatbot hỏi-đáp trên tài liệu nội bộ (`.md` / `.docx` / `.pdf`), chạy hoàn toàn local — không phụ thuộc API bên thứ ba trả phí/giới hạn quota. Stack: LangChain + Chroma + Ollama (Qwen2.5) + FastAPI + Streamlit, đóng gói phần app bằng Docker.
 
-`Python 3.11` · `160 test pass` · `Recall@4 97.7%` · `CUDA` · `Docker`
+<details>
+<summary>Mục lục</summary>
 
-## Kết quả đo được
+- [Demo](#demo)
+- [Kết quả đo được](#kết-quả-đo-được)
+- [Kiến trúc](#kiến-trúc)
+- [Tính năng kỹ thuật](#tính-năng-kỹ-thuật)
+- [Yêu cầu](#yêu-cầu)
+- [Chạy lần đầu](#chạy-lần-đầu)
+- [Test và benchmark](#test-và-benchmark)
+- [Cấu hình](#cấu-hình)
+- [Giới hạn đã biết](#giới-hạn-đã-biết)
+- [Tài liệu kỹ thuật chi tiết](#tài-liệu-kỹ-thuật-chi-tiết)
+- [License](#license)
+- [Liên hệ](#liên-hệ)
+
+</details>
+
+## 🎬 Demo
+
+<p align="center">
+  <img src="docs/images/demo-answer.png" alt="Chatbot trả lời câu hỏi onboarding, trích nguồn từ nhiều phòng ban" width="700">
+  <br>
+  <em>Câu trả lời trích đúng nguồn từ nhiều phòng ban khác nhau (<code>hr/</code>, <code>legal_real/</code>) cho cùng 1 câu hỏi.</em>
+</p>
+
+<p align="center">
+  <img src="docs/images/demo-refusal.png" alt="Chatbot từ chối trả lời khi tài liệu retrieve được không có thông tin phù hợp" width="700">
+  <br>
+  <em>Khi tài liệu retrieve được không thực sự trả lời được câu hỏi, chatbot từ chối thay vì bịa — chống hallucination hoạt động thật, không chỉ là mô tả trong README.</em>
+</p>
+
+<p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
+
+## 📊 Kết quả đo được
 
 Đo thật trên benchmark [Zalo AI Challenge 2021 — Legal Text Retrieval](https://huggingface.co/datasets/GreenNode/zalo-ai-legal-text-retrieval-vn) (793 câu hỏi thật, corpus văn bản luật thật) qua `scripts/eval_zalo_recall.py` — không phải số ước lượng. Đo ở **hai quy mô corpus** để thấy được ảnh hưởng của scale, không chỉ lấy con số đẹp nhất.
 
@@ -26,31 +68,43 @@ Reranker mặc định **tắt** cho demo tương tác (`USE_RERANKER=false`) �
 
 Hai hướng tối ưu đã thử và **bị bác bỏ bằng dữ liệu**, giữ lại cấu hình đơn giản hơn: confidence-gated reranker (chậm hơn 4.2 lần mà recall không đổi) và LLM `qwen2.5:14b-instruct` (chậm hơn 2.9-4.2 lần mà không cho thấy chất lượng tốt hơn 7B).
 
-`160 passed, 4 skipped` trong `tests/` (test bị skip cần fixture/dữ liệu sinh từ script, xem mục Testing bên dưới).
+`165 passed, 4 skipped` trong `tests/` (test bị skip cần fixture/dữ liệu sinh từ script, xem mục Test bên dưới).
 
-## Kiến trúc
+<p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
 
-```
-Ingest (python -m app.ingest data/raw)
-  data/raw/*.md,.docx,.pdf
-    -> pdf_loader / text_cleaner        (đọc PDF nhiều cột + scan ảnh OCR, dọn rác)
-    -> metadata_schema, dept_classifier, dir_mismatch, title_mismatch
-                                          (tự suy metadata, cảnh báo sai thư mục/tiêu đề)
-    -> injection_guard, pii_guard        (flag prompt injection, mask PII trước khi log)
-    -> dedup                             (loại trùng: exact-hash + semantic embedding)
-    -> conflict_detection                (phát hiện nội dung mâu thuẫn giữa tài liệu)
-    -> embed (BAAI/bge-m3) -> Chroma (vector store)
+## 🏗️ Kiến trúc
 
-Query (FastAPI /chat, /chat/stream)
-  câu hỏi
-    -> semantic cache (cosine > 0.95)?  -> hit: trả ngay, bỏ qua retrieval+LLM
-    -> hybrid_retriever: BM25 + dense qua Reciprocal Rank Fusion
-    -> confidence gate (tuỳ chọn) -> reranker cross-encoder (nếu bật)
-    -> Ollama (qwen2.5:7b/3b-instruct) -> câu trả lời + trích nguồn
-    -> Streamlit UI (streamlit_app.py) qua API_URL
+**Ingest** — `python -m app.ingest data/raw`
+
+```mermaid
+flowchart TD
+    A["data/raw/*.md, *.docx, *.pdf"] --> B["pdf_loader / text_cleaner<br/>đọc PDF nhiều cột + scan ảnh OCR, dọn rác"]
+    B --> C["metadata_schema, dept_classifier,<br/>dir_mismatch, title_mismatch<br/>tự suy metadata, cảnh báo sai thư mục/tiêu đề"]
+    C --> D["injection_guard, pii_guard<br/>flag prompt injection, mask PII trước khi log"]
+    D --> E["dedup<br/>exact-hash + semantic embedding"]
+    E --> F["conflict_detection<br/>phát hiện nội dung mâu thuẫn giữa tài liệu"]
+    F --> G["embed BAAI/bge-m3"]
+    G --> H[("Chroma vector store")]
 ```
 
-## Tính năng kỹ thuật
+**Query** — `FastAPI /chat`, `/chat/stream`
+
+```mermaid
+flowchart TD
+    Q["Câu hỏi"] --> S{"Semantic cache<br/>cosine > 0.95?"}
+    S -- hit --> R1["Trả lời ngay<br/>bỏ qua retrieval + LLM"]
+    S -- miss --> HR["hybrid_retriever<br/>BM25 + dense qua Reciprocal Rank Fusion"]
+    HR --> GATE{"Confidence gate<br/>tuỳ chọn"}
+    GATE -- confidence thấp --> RR["Reranker<br/>cross-encoder"]
+    GATE -- confidence cao --> LLM["Ollama<br/>qwen2.5:7b/3b-instruct"]
+    RR --> LLM
+    LLM --> OUT["Câu trả lời + trích nguồn"]
+    OUT --> UI["Streamlit UI<br/>qua API_URL"]
+```
+
+<p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
+
+## ⚙️ Tính năng kỹ thuật
 
 **Retrieval.** Hybrid search kết hợp BM25 (mạnh với từ khoá hiếm — số hiệu điều luật, tên riêng) và dense retrieval (mạnh với ngữ nghĩa), fuse bằng Reciprocal Rank Fusion thay vì cộng điểm trực tiếp (2 thang đo không tương thích). Tokenizer tự chuẩn hoá bỏ dấu tiếng Việt cho BM25 — fix này đưa Recall@4 từ 61.1% lên 100% trên gold set nội bộ (chi tiết: `docs/engineering/reports/technical-reports/retrieval-serving-optimization-report.md`).
 
@@ -66,14 +120,18 @@ Query (FastAPI /chat, /chat/stream)
 
 **An toàn khi ingest song song với serving.** Ingest chạy ở tiến trình riêng, không cần dừng chatbot: chunk mới được thêm trước rồi mới xoá chunk cũ (tránh khoảng trống không tìm thấy tài liệu ở cả 2 bản), endpoint `POST /admin/reindex` để pipeline ingest báo cho server đang chạy làm mới BM25 index và xoá semantic cache — tránh trả lời theo dữ liệu đã lỗi thời.
 
-## Yêu cầu
+<p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
+
+## 📋 Yêu cầu
 
 - [Ollama](https://ollama.com) cài trên máy (chạy native, không nằm trong Docker)
 - Docker + Docker Compose
 - Python 3.11 (để chạy script ingest ngoài Docker)
 - [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) — chỉ cần cho PDF dạng scan ảnh
 
-## Chạy lần đầu
+<p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
+
+## 🚀 Chạy lần đầu
 
 ```bash
 # 1. Cài model LLM qua Ollama trên host - trước khi docker-compose up
@@ -92,7 +150,9 @@ docker-compose up --build
 
 Mở [http://localhost:8501](http://localhost:8501) để chat.
 
-## Testing & benchmark
+<p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
+
+## 🧪 Test và benchmark
 
 ```bash
 # Test suite
@@ -110,11 +170,15 @@ python scripts/bench_latency.py
 
 Vài fixture (PDF test case, gold set benchmark) không commit thẳng lên git — chỉ commit script sinh/tải, chạy 1 lần để có lại dữ liệu. Nếu chưa chạy, test/script phụ thuộc sẽ báo lỗi thiếu file — đây là hành vi mong đợi, tránh âm thầm dùng dữ liệu cũ/sai.
 
-## Cấu hình
+<p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
+
+## 🔧 Cấu hình
 
 Copy `.env.example` thành `.env` để chỉnh model, đường dẫn Chroma, top-k retriever, bật/tắt hybrid search, reranker, semantic cache, v.v. — xem `app/config.py`.
 
-## Giới hạn đã biết
+<p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
+
+## ⚠️ Giới hạn đã biết
 
 - Không có auth/RBAC — project cá nhân/demo, không phải hệ thống production.
 - Đánh giá chất lượng câu trả lời sinh ra mới ở mức RAGAS-lite qua LLM-judge chạy local (`scripts/eval_llm_judge.py`), và judge trùng model với một trong hai generator được chấm — không loại trừ được self-preference bias, chỉ dùng tham khảo.
@@ -125,9 +189,25 @@ Copy `.env.example` thành `.env` để chỉnh model, đường dẫn Chroma, t
 - `num_ctx` mặc định của Ollama có thể thấp hơn giới hạn model — chỉnh qua Modelfile nếu cần context dài hơn.
 - `host.docker.internal` hoạt động sẵn trên Docker Desktop (Windows/Mac); trên Linux cần Docker Engine ≥ 20.10 (đã cấu hình `extra_hosts` trong `docker-compose.yml`).
 
-## Tài liệu kỹ thuật chi tiết
+<p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
+
+## 📚 Tài liệu kỹ thuật chi tiết
 
 - [`case-studies/index.md`](docs/engineering/reports/case-studies/index.md) — 13 case study (12 case dữ liệu đầu vào + 1 case benchmark phần cứng), từng case có phân tích + code + test.
 - [`retrieval-serving-optimization-report.md`](docs/engineering/reports/technical-reports/retrieval-serving-optimization-report.md) — tối ưu retrieval/serving (hybrid search, reranker, semantic cache, streaming), lỗi gặp phải và cách xử lý.
 - [`hardware-upgrade-benchmark-report.md`](docs/engineering/reports/technical-reports/hardware-upgrade-benchmark-report.md) — benchmark GPU, scale corpus 2k→10k, so sánh LLM 7B vs 14B, root-cause nút cổ chai BM25. Chứa cả các giả thuyết đã bị dữ liệu bác bỏ và các hạn chế chưa giải quyết.
 - [`risk-assessment-report.md`](docs/engineering/reports/technical-reports/risk-assessment-report.md) — đánh giá rủi ro bảo mật (prompt injection, PII) và trạng thái xử lý.
+
+<p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
+
+## 📄 License
+
+Phân phối theo giấy phép MIT — xem [`LICENSE`](LICENSE).
+
+## 📬 Liên hệ
+
+Nguyễn Minh Khang — [nguyenkhang1150@gmail.com](mailto:nguyenkhang1150@gmail.com) — [github.com/nguyenkhang-1902](https://github.com/nguyenkhang-1902)
+
+Project: [github.com/nguyenkhang-1902/rag-chatbot-document-QA](https://github.com/nguyenkhang-1902/rag-chatbot-document-QA)
+
+<p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
