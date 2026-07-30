@@ -491,6 +491,64 @@ def test_clear_semantic_cache_noop_when_cache_never_built():
     assert chain_module._semantic_cache_holder["cache"] is None
 
 
+def test_prepare_stream_answer_returns_sources_before_generator_consumed(tmp_path, monkeypatch):
+    """Sources phai co san NGAY khi goi ham (truoc khi iterate generator) -
+    day la ly do ham nay ton tai (khac stream_answer() cu, "khoa" sources
+    ben trong generator) - app/api.py can gia tri nay de dat HTTP header
+    TRUOC khi bat dau tra streaming response."""
+    from app.chain import prepare_stream_answer
+
+    store = Chroma(
+        collection_name="chain_prepare_stream_test",
+        embedding_function=_CacheFixedVectors(),
+        persist_directory=str(tmp_path / "chroma_db"),
+    )
+    store.add_texts(["nội dung bất kỳ"], metadatas=[{"source": "a.md", "content_hash": "h1"}])
+
+    monkeypatch.setattr(chain_module, "get_vectorstore", lambda: store)
+    monkeypatch.setattr(settings, "use_hybrid_search", False)
+    monkeypatch.setattr(settings, "use_semantic_cache", False)
+    monkeypatch.setattr(chain_module, "get_llm", lambda: FakeListLLM(responses=["Trả lời stream"]))
+
+    sources, generator = prepare_stream_answer("nghỉ phép bao nhiêu ngày một năm")
+
+    assert sources == ["a.md"]  # co san TRUOC khi dung toi generator
+    assert "".join(generator) == "Trả lời stream"
+
+
+def test_prepare_stream_answer_cache_hit_skips_retrieval_and_reuses_cached_sources(tmp_path, monkeypatch):
+    """Cache HIT phai bo qua HOAN TOAN retrieval (giu dung toi uu goc cua
+    semantic cache) - sources lay thang tu payload da cache, khong goi lai
+    get_retriever()."""
+    from app.chain import prepare_stream_answer
+
+    store = Chroma(
+        collection_name="chain_prepare_stream_cache_test",
+        embedding_function=_CacheFixedVectors(),
+        persist_directory=str(tmp_path / "chroma_db"),
+    )
+    store.add_texts(["nội dung bất kỳ"], metadatas=[{"source": "a.md", "content_hash": "h1"}])
+
+    monkeypatch.setattr(chain_module, "get_vectorstore", lambda: store)
+    monkeypatch.setattr(settings, "use_hybrid_search", False)
+    monkeypatch.setattr(settings, "use_semantic_cache", True)
+    monkeypatch.setattr(chain_module, "get_llm", lambda: FakeListLLM(responses=["Trả lời 1", "Trả lời 2"]))
+
+    # Lan 1: cache MISS, populate cache voi sources ["a.md"].
+    answer("nghỉ phép bao nhiêu ngày một năm")
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("khong duoc goi get_retriever() khi cache HIT")
+
+    monkeypatch.setattr(chain_module, "get_retriever", _boom)
+
+    # Lan 2 (paraphrase, cache HIT): khong duoc dung toi get_retriever().
+    sources, generator = prepare_stream_answer("cho tôi biết số ngày nghỉ phép mỗi năm")
+
+    assert sources == ["a.md"]
+    assert "".join(generator) == "Trả lời 1"
+
+
 def test_get_llm_passes_num_ctx():
     # Doc truc tiep tu settings (thay vi hardcode ten model) - tranh test
     # bi lech khoi .env that (phat hien: .env dang dat qwen2.5:3b-instruct

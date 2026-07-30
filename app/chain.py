@@ -235,35 +235,69 @@ def answer(question: str) -> dict:
     return payload
 
 
-def stream_answer(question: str):
-    """Generator sinh cau tra loi TUNG PHAN (streaming) thay vi doi model
-    sinh xong toan bo roi tra 1 lan - giam thoi gian nguoi dung nhin thay
-    ky tu dau tien (TTFT), du TONG thoi gian sinh khong doi (van phai sinh
-    het token). Cache hit -> yield ngay toan bo cau tra loi cache (khong
-    con gi de "stream" vi da co san, nhung van nhanh hon nhieu vi bo qua
-    ca retrieval lan goi LLM)."""
+def prepare_stream_answer(question: str):
+    """Chuan bi sources TRUOC khi tra ve generator token, thay vi de sources
+    "khoa" ben trong generator nhu ban stream_answer() cu. Ly do can tach:
+    client HTTP (app/api.py::chat_stream) muon tra sources qua HTTP header
+    NGAY LUC BAT DAU response, khong phai doi ca cau tra loi stream xong moi
+    biet nguon trich dan, va cang khong muon goi THEM 1 request /chat rieng
+    chi de lay sources (se tinh phi retrieval+LLM THEM 1 LAN NUA neu
+    semantic cache dang tat - tuong duong nhan doi chi phi cho moi cau hoi).
+
+    Giu dung nguyen tac toi uu goc cua semantic cache: cache HIT bo qua
+    HOAN TOAN retrieval (sources lay thang tu payload da cache, khong goi
+    lai get_retriever()); chi retrieve THAT khi cache MISS - retrieval chay
+    NGAY (eager, khac phan sinh token van LAZY ben trong generator tra ve)
+    vi day chinh la thu can biet TRUOC khi caller dung sources duoc.
+
+    Tra ve tuple (sources: list[str], token_generator: Generator[str, None,
+    None]) - generator chi thuc su goi LLM khi bat dau duoc iterate (giu
+    dung tinh lazy cua stream_answer() cu, khong doi hanh vi goi ham nay
+    'chay ngay ca cau tra loi')."""
     store = get_vectorstore()
     cache = _get_semantic_cache(store)
 
     if cache is not None:
         cached = cache.get(question)
         if cached is not None:
-            yield cached["answer"]
-            return
+
+            def _cached_gen():
+                yield cached["answer"]
+
+            return cached["sources"], _cached_gen()
 
     retriever = get_retriever(store)
     docs = retriever.invoke(question)
-    context = format_docs(docs)
-    prompt_value = PROMPT.invoke({"context": context, "question": question})
-    llm = get_llm()
+    sources = sorted({doc.metadata.get("source", "?") for doc in docs})
 
-    chunks: list[str] = []
-    for token in llm.stream(prompt_value):
-        text = token.content if hasattr(token, "content") else str(token)
-        if text:
-            chunks.append(text)
-            yield text
+    def _gen():
+        context = format_docs(docs)
+        prompt_value = PROMPT.invoke({"context": context, "question": question})
+        llm = get_llm()
 
-    if cache is not None:
-        sources = sorted({doc.metadata.get("source", "?") for doc in docs})
-        cache.put(question, {"answer": "".join(chunks), "sources": sources})
+        chunks: list[str] = []
+        for token in llm.stream(prompt_value):
+            text = token.content if hasattr(token, "content") else str(token)
+            if text:
+                chunks.append(text)
+                yield text
+
+        if cache is not None:
+            cache.put(question, {"answer": "".join(chunks), "sources": sources})
+
+    return sources, _gen()
+
+
+def stream_answer(question: str):
+    """Generator sinh cau tra loi TUNG PHAN (streaming) thay vi doi model
+    sinh xong toan bo roi tra 1 lan - giam thoi gian nguoi dung nhin thay
+    ky tu dau tien (TTFT), du TONG thoi gian sinh khong doi (van phai sinh
+    het token).
+
+    Giu lai ham nay (khong xoa) de tuong thich nguoc cho cac noi da goi
+    truc tiep chi can generator token, khong can sources rieng:
+    scripts/bench_latency.py (do TTFT), notebooks/demo.ipynb. Uy quyen toan
+    bo logic cho prepare_stream_answer() - xem docstring ham do de biet chi
+    tiet cache hit/miss."""
+    _sources, generator = prepare_stream_answer(question)
+    yield from generator
