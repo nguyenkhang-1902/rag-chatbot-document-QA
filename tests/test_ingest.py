@@ -1,14 +1,16 @@
 import hashlib
 import json
+import os
 
 import docx
 from langchain_core.documents import Document
 from langchain_chroma import Chroma
 
-from app.ingest import LOADER_REGISTRY, load_documents, split_documents, ingest
+import app.ingest as ingest_module
+from app.ingest import LOADER_REGISTRY, _load_manifest, _save_manifest, load_documents, split_documents, ingest
 
-def test_loader_registry_has_md_docx_pdf():
-    assert set(LOADER_REGISTRY.keys()) == {".md", ".docx", ".pdf"}
+def test_loader_registry_has_md_docx():
+    assert set(LOADER_REGISTRY.keys()) == {".md", ".docx"}
 
 def test_load_documents_reads_markdown_and_tags_source(tmp_path):
     (tmp_path / "leave.md").write_text("# Nghỉ phép\n12 ngày/năm.", encoding="utf-8")
@@ -320,3 +322,122 @@ def test_ingest_does_not_clear_semantic_cache_when_nothing_changed(tmp_path, mon
     ingest(str(data_dir), manifest_path=manifest_path)  # lan 2: khong gi doi (skip unchanged)
 
     assert calls["n"] == 0
+
+# --- Quick win 1: manifest ghi atomic + backup (2026-09-18) ---
+
+def test_save_manifest_writes_atomically_and_keeps_backup_of_previous_version(tmp_path):
+    manifest_path = str(tmp_path / "manifest.json")
+
+    _save_manifest(manifest_path, {"a.md": {"hash": "v1"}})
+    assert not os.path.isfile(manifest_path + ".tmp")  # file tam khong con sot lai
+    assert not os.path.isfile(manifest_path + ".bak")  # chua co ban truoc do de backup
+
+    _save_manifest(manifest_path, {"a.md": {"hash": "v2"}})
+    assert _load_manifest(manifest_path) == {"a.md": {"hash": "v2"}}
+    with open(manifest_path + ".bak", encoding="utf-8") as f:
+        assert json.load(f) == {"a.md": {"hash": "v1"}}  # .bak la ban NGAY TRUOC lan ghi nay
+
+def test_load_manifest_falls_back_to_backup_when_main_file_is_corrupt(tmp_path):
+    manifest_path = str(tmp_path / "manifest.json")
+    _save_manifest(manifest_path, {"a.md": {"hash": "v1"}})
+    _save_manifest(manifest_path, {"a.md": {"hash": "v2"}})  # tao .bak = {"hash": "v1"}
+
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        f.write("{ghi bi ngat giua chung, khong phai JSON hop le")
+
+    assert _load_manifest(manifest_path) == {"a.md": {"hash": "v1"}}
+
+def test_ingest_creates_manifest_backup_after_second_run(tmp_path, monkeypatch):
+    data_dir, manifest_path, _store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "a.md").write_text("Nội dung A.", encoding="utf-8")
+    ingest(str(data_dir), manifest_path=manifest_path)
+    assert not os.path.isfile(manifest_path + ".bak")
+
+    (data_dir / "b.md").write_text("Nội dung B.", encoding="utf-8")
+    ingest(str(data_dir), manifest_path=manifest_path)
+    assert os.path.isfile(manifest_path + ".bak")
+
+# --- Quick win 2: dead-letter + phan biet loi tam thoi/vinh vien (2026-09-18) ---
+
+def test_ingest_moves_permanently_failing_file_to_dead_letter_after_threshold(tmp_path, monkeypatch):
+    data_dir, manifest_path, _store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "bad.docx").write_bytes(b"khong phai file docx hop le")
+    dead_letter_path = str(tmp_path / "dead_letter.json")
+
+    report = None
+    for _ in range(3):  # == DEAD_LETTER_THRESHOLD
+        report = ingest(str(data_dir), manifest_path=manifest_path, dead_letter_path=dead_letter_path)
+        assert report["files_failed"] == 1
+    assert report["dead_letter_count"] == 1
+
+    report = ingest(str(data_dir), manifest_path=manifest_path, dead_letter_path=dead_letter_path)
+    assert report["files_failed"] == 0  # khong con tu dong thu lai nua
+    assert report["dead_letter_count"] == 1
+
+    with open(dead_letter_path, encoding="utf-8") as f:
+        dead_letter = json.load(f)
+    assert "bad.docx" in dead_letter
+
+def test_ingest_temporary_error_does_not_count_toward_dead_letter(tmp_path, monkeypatch):
+    data_dir, manifest_path, _store = _setup_incremental_env(tmp_path, monkeypatch)
+    (data_dir / "locked.docx").write_bytes(b"placeholder")
+    dead_letter_path = str(tmp_path / "dead_letter.json")
+
+    def _raise_permission_error(_path):
+        raise PermissionError("file dang duoc mo boi ung dung khac")
+
+    monkeypatch.setitem(ingest_module.LOADER_REGISTRY, ".docx", _raise_permission_error)
+
+    report = None
+    for _ in range(5):  # nhieu hon DEAD_LETTER_THRESHOLD nhung la loi TAM THOI
+        report = ingest(str(data_dir), manifest_path=manifest_path, dead_letter_path=dead_letter_path)
+        assert report["files_failed"] == 1
+
+    assert report["dead_letter_count"] == 0
+
+def test_ingest_resets_fail_count_after_file_is_fixed(tmp_path, monkeypatch):
+    data_dir, manifest_path, _store = _setup_incremental_env(tmp_path, monkeypatch)
+    bad_path = data_dir / "flaky.docx"
+    bad_path.write_bytes(b"chua phai file docx hop le")
+    dead_letter_path = str(tmp_path / "dead_letter.json")
+    fail_count_path = str(tmp_path / "fail_counts.json")
+
+    ingest(str(data_dir), manifest_path=manifest_path, dead_letter_path=dead_letter_path, fail_count_path=fail_count_path)
+    ingest(str(data_dir), manifest_path=manifest_path, dead_letter_path=dead_letter_path, fail_count_path=fail_count_path)
+    with open(fail_count_path, encoding="utf-8") as f:
+        assert json.load(f)["flaky.docx"] == 2  # gan nguong 3 nhung chua toi
+
+    d = docx.Document()
+    d.add_paragraph("Nội dung hợp lệ sau khi fix.")
+    d.save(str(bad_path))
+    report = ingest(str(data_dir), manifest_path=manifest_path, dead_letter_path=dead_letter_path, fail_count_path=fail_count_path)
+    assert report["files_failed"] == 0
+
+    with open(fail_count_path, encoding="utf-8") as f:
+        assert "flaky.docx" not in json.load(f)
+
+# --- Quick win 3: thu vien boilerplate tich luy qua nhieu lan ingest (2026-09-18) ---
+
+def test_ingest_strips_previously_known_boilerplate_even_with_a_single_new_file(tmp_path, monkeypatch):
+    data_dir, manifest_path, store = _setup_incremental_env(tmp_path, monkeypatch)
+    footer = "© 2026 Công ty ABC. Mọi quyền được bảo lưu."
+    known_boilerplate_path = str(tmp_path / "known_boilerplate.json")
+    for i in range(4):
+        (data_dir / f"doc{i}.md").write_text(
+            f"Nội dung riêng biệt số {i} khá dài để không bị dedup nhầm.\n{footer}",
+            encoding="utf-8",
+        )
+    ingest(str(data_dir), manifest_path=manifest_path, known_boilerplate_path=known_boilerplate_path)
+    with open(known_boilerplate_path, encoding="utf-8") as f:
+        assert footer in json.load(f)
+
+    # Dot sau chi co 1 file MOI - khong du so luong de detect_boilerplate_lines()
+    # tu phat hien lai, nhung van phai bi strip vi da nam trong thu vien known.
+    (data_dir / "solo.md").write_text(
+        f"Nội dung đơn lẻ hoàn toàn khác các file trước.\n{footer}",
+        encoding="utf-8",
+    )
+    ingest(str(data_dir), manifest_path=manifest_path, known_boilerplate_path=known_boilerplate_path)
+
+    solo_docs = store.get(where={"source": "solo.md"})
+    assert not any(footer in doc for doc in solo_docs["documents"])

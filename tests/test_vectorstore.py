@@ -75,3 +75,35 @@ def test_get_vectorstore_without_embeddings_caches_single_instance(tmp_path, mon
         second = get_vectorstore()
 
     assert first is second
+
+def test_get_embeddings_warns_when_model_changes_without_reset(monkeypatch, caplog):
+    with patch("app.vectorstore.HuggingFaceEmbeddings"):
+        monkeypatch.setattr("app.vectorstore.settings.embedding_model", "model-a")
+        get_embeddings()
+
+        monkeypatch.setattr("app.vectorstore.settings.embedding_model", "model-b")
+        with caplog.at_level("WARNING", logger="app.vectorstore"):
+            get_embeddings()  # van tra ve instance CU, chi canh bao
+
+        assert any("model-a" in r.getMessage() and "model-b" in r.getMessage() for r in caplog.records)
+
+def test_get_embeddings_no_warning_when_model_unchanged(monkeypatch, caplog):
+    with patch("app.vectorstore.HuggingFaceEmbeddings"):
+        monkeypatch.setattr("app.vectorstore.settings.embedding_model", "model-a")
+        with caplog.at_level("WARNING", logger="app.vectorstore"):
+            get_embeddings()
+            get_embeddings()
+
+        assert caplog.records == []
+
+def test_get_vectorstore_warns_when_chroma_path_changes_without_reset(tmp_path, monkeypatch, caplog):
+    path_a, path_b = str(tmp_path / "a"), str(tmp_path / "b")
+    with patch("app.vectorstore.HuggingFaceEmbeddings"):
+        monkeypatch.setattr("app.vectorstore.settings.chroma_path", path_a)
+        get_vectorstore()
+
+        monkeypatch.setattr("app.vectorstore.settings.chroma_path", path_b)
+        with caplog.at_level("WARNING", logger="app.vectorstore"):
+            get_vectorstore()  # van tra ve instance CU (tro ve path_a), chi canh bao
+
+        assert any(path_a in r.getMessage() and path_b in r.getMessage() for r in caplog.records)

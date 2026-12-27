@@ -1,7 +1,7 @@
 """
 Case 1: du lieu rac (navigation menu, footer, cookie banner, artifact dinh
 dang). Buoc 1 (parser hieu cau truc) da co san qua loader rieng tung dinh
-dang (TextLoader/Docx2txtLoader/pdf_loader). Module nay lam buoc 2: rule-
+dang (TextLoader/Docx2txtLoader). Module nay lam buoc 2: rule-
 based cleaning SAU KHI extract - khong dung model, gan nhu mien phi.
 
 2 co che (2026-07-23, xem docs/engineering/reports/case-studies/

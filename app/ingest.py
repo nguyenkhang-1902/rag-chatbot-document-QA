@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shutil
 import sys
 
 from langchain_community.document_loaders import TextLoader, Docx2txtLoader
@@ -11,7 +12,6 @@ from app.dir_mismatch import append_department_flags, find_department_mismatches
 from app.ingestion_log import append_ingestion_log_entry, build_log_entry, check_coverage
 from app.injection_guard import append_injection_flags, find_injection_flags
 from app.metadata_schema import build_metadata
-from app.pdf_loader import load_pdf
 from app.pii_guard import append_pii_flags, find_pii_flags
 from app.text_cleaner import detect_boilerplate_lines, normalize_whitespace, strip_boilerplate
 from app.title_mismatch import append_title_mismatch_flags, find_title_content_mismatches
@@ -23,17 +23,10 @@ def _load_md(path: str):
 def _load_docx(path: str):
     return Docx2txtLoader(path).load()
 
-def _load_pdf(path: str):
-    """Dung app.pdf_loader thay PyPDFLoader mac dinh - xu ly them PDF nhieu
-    cot (doc dung thu tu qua detect + reorder theo cot) va PDF scan anh
-    (fallback OCR) - xem docs/engineering/reports/case-studies/
-    case-06-dinh-dang-kem-cho-llm.md."""
-    return load_pdf(path)
-
-LOADER_REGISTRY = {".md": _load_md, ".docx": _load_docx, ".pdf": _load_pdf}
+LOADER_REGISTRY = {".md": _load_md, ".docx": _load_docx}
 
 def load_documents(root_dir: str) -> list:
-    """Đọc đệ quy mọi file .md/.docx/.pdf trong root_dir, gắn đầy đủ schema
+    """Đọc đệ quy mọi file .md/.docx trong root_dir, gắn đầy đủ schema
     metadata bắt buộc (source, department, subpath, updated_at, ingested_at
     - xem app.metadata_schema, Case 02/05) cho mỗi Document."""
     documents = []
@@ -66,7 +59,7 @@ def _file_hash(path: str) -> str:
 
 def _scan_supported_files(root_dir: str) -> dict:
     """Quét đệ quy root_dir, trả về {rel_path: (file_path, ext)} cho mọi file
-    có loader hỗ trợ (.md/.docx/.pdf)."""
+    có loader hỗ trợ (.md/.docx)."""
     found = {}
     for dirpath, _, filenames in os.walk(root_dir):
         for filename in sorted(filenames):
@@ -79,17 +72,53 @@ def _scan_supported_files(root_dir: str) -> dict:
     return found
 
 def _load_manifest(manifest_path: str) -> dict:
-    if os.path.isfile(manifest_path):
+    """Doc manifest chinh - neu file chinh hong (JSON loi, vd ghi bi ngat
+    giua chung truoc khi co atomic write ben duoi), fallback doc ban
+    `.bak` thay vi coi nhu mat trang (buoc toan bo re-ingest lai tu dau)."""
+    if not os.path.isfile(manifest_path):
+        return {}
+    try:
         with open(manifest_path, encoding="utf-8") as f:
             return json.load(f)
-    return {}
+    except json.JSONDecodeError:
+        backup_path = manifest_path + ".bak"
+        if os.path.isfile(backup_path):
+            with open(backup_path, encoding="utf-8") as f:
+                return json.load(f)
+        raise
 
 def _save_manifest(manifest_path: str, manifest: dict) -> None:
+    """Ghi atomic (file tam + os.replace) de tien trinh bi ngat giua chung
+    (crash/kill/mat dien) khong lam hong file manifest chinh - os.replace()
+    la thao tac doi ten, khong the "nua voi". Giu them ban `.bak` cua noi
+    dung TRUOC do lam luoi an toan thu 2 cho _load_manifest()."""
     parent = os.path.dirname(manifest_path)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    with open(manifest_path, "w", encoding="utf-8") as f:
+    if os.path.isfile(manifest_path):
+        shutil.copyfile(manifest_path, manifest_path + ".bak")
+    tmp_path = manifest_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, manifest_path)
+
+def _load_json(path: str, default):
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    return default
+
+def _save_json(path: str, data) -> None:
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+# So lan loi PARSE lien tiep (khong tinh loi tam thoi nhu file dang bi
+# khoa) truoc khi 1 file bi chuyen sang dead-letter va ngung tu dong thu
+# lai o cac lan ingest sau.
+DEAD_LETTER_THRESHOLD = 3
 
 def _delete_chunks_for_source(store, rel_path: str) -> int:
     """Xoá toàn bộ chunk trong Chroma ứng với 1 rel_path (source metadata).
@@ -110,6 +139,9 @@ def ingest(
     injection_flag_path: str | None = None,
     pii_flag_path: str | None = None,
     ingestion_log_path: str | None = None,
+    fail_count_path: str | None = None,
+    dead_letter_path: str | None = None,
+    known_boilerplate_path: str | None = None,
 ) -> dict:
     """CLI entrypoint: chỉ (re)load file MỚI hoặc ĐÃ ĐỔI nội dung (so hash
     SHA-256 với lần ingest trước, lưu trong manifest_path) - file không đổi
@@ -176,14 +208,23 @@ def ingest(
     injection_flag_path = injection_flag_path or os.path.join(root_dir, ".injection_flags.json")
     pii_flag_path = pii_flag_path or os.path.join(root_dir, ".pii_flags.json")
     ingestion_log_path = ingestion_log_path or os.path.join(root_dir, ".ingestion_log.jsonl")
+    fail_count_path = fail_count_path or os.path.join(root_dir, ".ingest_fail_counts.json")
+    dead_letter_path = dead_letter_path or os.path.join(root_dir, ".ingest_dead_letter.json")
+    known_boilerplate_path = known_boilerplate_path or os.path.join(root_dir, ".known_boilerplate.json")
     manifest = {} if force else _load_manifest(manifest_path)
+    fail_counts: dict = {} if force else _load_json(fail_count_path, {})
+    dead_letter: dict = {} if force else _load_json(dead_letter_path, {})
     current_files = _scan_supported_files(root_dir)
 
     hashes = {rel_path: _file_hash(file_path) for rel_path, (file_path, _ext) in current_files.items()}
-    new_paths = [p for p in current_files if p not in manifest]
+    # File da vao dead-letter (loi PARSE lien tiep vuot DEAD_LETTER_THRESHOLD
+    # o cac dot ingest truoc) bi loai khoi to_process ngay tu day - khong
+    # con tu dong thu lai vo thoi han, can nguoi xem file dead_letter_path
+    # va can thiep thu cong (sua file roi xoa entry, hoac ingest force=True).
+    new_paths = [p for p in current_files if p not in manifest and p not in dead_letter]
     changed_paths = [
         p for p in current_files
-        if p in manifest and manifest[p].get("hash") != hashes[p]
+        if p in manifest and manifest[p].get("hash") != hashes[p] and p not in dead_letter
     ]
     unchanged_paths = [p for p in current_files if p not in new_paths and p not in changed_paths]
     removed_paths = [p for p in manifest if p not in current_files]
@@ -202,9 +243,26 @@ def ingest(
         try:
             loaded_docs = loader_fn(file_path)
             file_metadata = build_metadata(rel_path, file_path)
-        except Exception as exc:  # noqa: BLE001 - co y bat moi loi parse, khong de crash ca dot ingest
+        except (PermissionError, OSError) as exc:
+            # Loi TAM THOI (vd file dang bi khoa boi ung dung khac luc
+            # ingest chay) - khong tinh vao fail-count/dead-letter, tu dong
+            # thu lai binh thuong o lan ingest ke tiep.
             failures.append({"path": rel_path, "error": f"{type(exc).__name__}: {exc}"})
             continue
+        except Exception as exc:  # noqa: BLE001 - co y bat moi loi parse, khong de crash ca dot ingest
+            # Loi PARSE that (nhieu kha nang vinh vien) - tang fail-count
+            # LIEN TIEP, vuot DEAD_LETTER_THRESHOLD thi chuyen sang
+            # dead-letter va ngung tu dong thu lai (xem loc o new_paths/
+            # changed_paths phia tren).
+            failures.append({"path": rel_path, "error": f"{type(exc).__name__}: {exc}"})
+            fail_counts[rel_path] = fail_counts.get(rel_path, 0) + 1
+            if fail_counts[rel_path] >= DEAD_LETTER_THRESHOLD:
+                dead_letter[rel_path] = {
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "fail_count": fail_counts.pop(rel_path),
+                }
+            continue
+        fail_counts.pop(rel_path, None)  # thanh cong -> reset dem loi lien tiep
         for doc in loaded_docs:
             doc.metadata.update(file_metadata)
             documents.append(doc)
@@ -215,14 +273,28 @@ def ingest(
     # nay, vd footer/disclaimer). Detect tren toan bo van ban da gop theo
     # source, roi ap dung xoa cho TUNG Document rieng le (giu nguyen cau
     # truc nhieu Document/1 source, vd PDF nhieu trang).
+    known_boilerplate = set(_load_json(known_boilerplate_path, []))
+
     raw_text_by_source: dict[str, str] = {}
     for doc in documents:
         source = doc.metadata.get("source")
         raw_text_by_source[source] = raw_text_by_source.get(source, "") + "\n" + doc.page_content
     normalized_by_source = {s: normalize_whitespace(t) for s, t in raw_text_by_source.items()}
-    boilerplate_lines = detect_boilerplate_lines(normalized_by_source)
+    # Xoa truoc cac dong DA XAC NHAN la boilerplate tu cac dot ingest truoc
+    # (tich luy trong known_boilerplate_path) - detect_boilerplate_lines()
+    # can nhieu file CUNG dot moi tu phat hien duoc, nen ingest le te vai
+    # file/lan gan nhu vo dung neu khong co buoc nay.
+    if known_boilerplate:
+        normalized_by_source = {
+            s: normalize_whitespace(strip_boilerplate(t, known_boilerplate))
+            for s, t in normalized_by_source.items()
+        }
+    new_boilerplate_lines = detect_boilerplate_lines(normalized_by_source)
+    boilerplate_lines = known_boilerplate | new_boilerplate_lines
     for doc in documents:
         doc.page_content = normalize_whitespace(strip_boilerplate(doc.page_content, boilerplate_lines))
+    if new_boilerplate_lines - known_boilerplate:
+        _save_json(known_boilerplate_path, sorted(boilerplate_lines))
 
     text_by_source: dict[str, str] = {}
     for doc in documents:
@@ -318,6 +390,8 @@ def ingest(
     for rel_path in removed_paths:
         del manifest[rel_path]
     _save_manifest(manifest_path, manifest)
+    _save_json(fail_count_path, fail_counts)
+    _save_json(dead_letter_path, dead_letter)
 
     coverage = check_coverage(root_dir, manifest, LOADER_REGISTRY)
 
@@ -335,6 +409,7 @@ def ingest(
         "pii_flags": len(pii_flags),
         "boilerplate_lines_removed": len(boilerplate_lines),
         "files_failed": len(failures),
+        "dead_letter_count": len(dead_letter),
         "unsupported_format_files": len(coverage["unsupported_format"]),
     }
     append_ingestion_log_entry(build_log_entry(report, failures), ingestion_log_path)
@@ -360,5 +435,6 @@ if __name__ == "__main__":
         f"cảnh báo {report['injection_flags']} file có dấu hiệu prompt injection, "
         f"cảnh báo {report['pii_flags']} file có thể chứa PII, "
         f"lỗi parse {report['files_failed']} file, "
+        f"{report['dead_letter_count']} file đã vào dead-letter (cần can thiệp thủ công), "
         f"{report['unsupported_format_files']} file định dạng không hỗ trợ)."
     )

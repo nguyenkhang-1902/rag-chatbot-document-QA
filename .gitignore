@@ -1,4 +1,5 @@
 chroma_db/
+backups/
 data/raw/*
 !data/raw/.gitkeep
 
@@ -21,7 +22,6 @@ __pycache__/
 
 # Fixture/du lieu benchmark sinh tu script (khong commit ban than du lieu -
 # xem README muc "Fixture/dữ liệu test sinh từ script" de biet lenh tao lai)
-tests/fixtures/case6/
 scripts/quality_fixtures/gold_set_zalo.json
 scripts/_bench_latency_result.json
 scripts/_bm25_profile_result.json

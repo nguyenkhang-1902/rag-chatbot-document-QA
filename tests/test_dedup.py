@@ -39,6 +39,7 @@ _SEM_VECTORS = {
     "UNRELATED - quy trinh mua sam thiet bi": [0.0, 0.0, 1.0],
     "BATCH A - chinh sach lam viec tu xa": [1.0, 0.0, 0.0],
     "BATCH B - dien dat lai chinh sach lam viec tu xa": [0.99, 0.14107, 0.0],
+    "BATCH C - danh gia nhan su quy": [0.0, 1.0, 0.0],
 }
 
 
@@ -191,6 +192,32 @@ def test_semantic_duplicate_within_same_batch_is_caught(tmp_path):
     kept, duplicates = find_semantic_duplicates(store, [chunk_a, chunk_b], embeddings)
 
     assert len(kept) == 1 and kept[0].metadata["source"] == "x.md"
+    assert len(duplicates) == 1
+    assert duplicates[0]["duplicate_source"] == "y.md"
+    assert duplicates[0]["original_source"] == "x.md"
+
+
+def test_semantic_duplicate_found_within_larger_batch_with_unrelated_noise(tmp_path):
+    """Batch > 2 phan tu, xen ke unrelated truoc/sau cap trung lap - dam
+    bao ANN index (hnswlib, xem PERF 2 trong find_semantic_duplicates) van
+    tim dung cap that su gan nhau, khong chi hoat dong dung voi batch chi
+    co 2 phan tu nhu cac test truoc."""
+    store = _build_semantic_store(tmp_path, [])
+    embeddings = _FixedVectorEmbeddings()
+    docs = [
+        Document(page_content="UNRELATED - quy trinh mua sam thiet bi", metadata={"source": "u1.md"}),
+        Document(page_content="BATCH A - chinh sach lam viec tu xa", metadata={"source": "x.md"}),
+        Document(page_content="BATCH C - danh gia nhan su quy", metadata={"source": "u2.md"}),
+        Document(
+            page_content="BATCH B - dien dat lai chinh sach lam viec tu xa",
+            metadata={"source": "y.md"},
+        ),
+    ]
+
+    kept, duplicates = find_semantic_duplicates(store, docs, embeddings)
+
+    kept_sources = {d.metadata["source"] for d in kept}
+    assert kept_sources == {"u1.md", "x.md", "u2.md"}
     assert len(duplicates) == 1
     assert duplicates[0]["duplicate_source"] == "y.md"
     assert duplicates[0]["original_source"] == "x.md"
