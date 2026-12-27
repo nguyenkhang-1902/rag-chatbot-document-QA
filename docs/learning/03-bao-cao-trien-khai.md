@@ -62,7 +62,7 @@ Kiến trúc **RAG** giải quyết cả ba: thay vì huấn luyện lại mô h
 
 ### 1.2 Mục tiêu dự án
 
-- Xây dựng chatbot hỏi–đáp trên tài liệu `.md` / `.docx` / `.pdf`, **chạy hoàn toàn local** (không phụ thuộc quota/chi phí API ngoài, không rò rỉ dữ liệu).
+- Xây dựng chatbot hỏi–đáp trên tài liệu `.md` / `.docx`, **chạy hoàn toàn local** (không phụ thuộc quota/chi phí API ngoài, không rò rỉ dữ liệu).
 - Trả lời **có trích dẫn nguồn**, **từ chối khi không có thông tin** (chống hallucination).
 - Đạt chất lượng truy hồi cao, đo được trên benchmark thật (không chỉ demo).
 - Xử lý được **dữ liệu đầu vào thực tế** (bẩn, thiếu nhãn, trùng lặp, sai định dạng...).
@@ -142,7 +142,7 @@ Dữ liệu thực tế không sạch như dữ liệu demo. Dự án xử lý 1
 | Case 03 | Đặt sai thư mục | Phân loại phòng ban theo từ khoá (`dept_classifier.py`) + cảnh báo (`dir_mismatch.py`) | Rule-based đạt 6/6 trên corpus thật, đủ dùng |
 | Case 04 | Volume lớn | Incremental ingest (chỉ nạp phần mới) | Không thể nạp lại toàn bộ mỗi lần đổi |
 | Case 05 | Thư mục lồng sâu | Tách department/subpath | Giữ được cấu trúc phân cấp làm metadata |
-| Case 06 | Định dạng khó cho LLM (PDF nhiều cột/scan) | Loader chuyên biệt + OCR (`pdf_loader.py`) | Thu hẹp phạm vi vào đúng 2 loại PDF thật gây khó |
+| Case 06 | Định dạng khó cho LLM (PDF nhiều cột/scan) | Loader chuyên biệt + OCR — **đã gỡ code** (dữ liệu thật của dự án không có PDF), giữ lại report làm tư liệu | Thu hẹp phạm vi vào đúng 2 loại PDF thật gây khó |
 | Case 07 | Tài liệu thiếu/sai/lỗi | Log ingestion + kiểm tra coverage + graceful failure (`ingestion_log.py`) | Một file lỗi không được làm sập cả mẻ ingest |
 | Case 08 | Trùng lặp | Dedup 2 tầng: exact-hash + semantic (`dedup.py`) | Tầng hash rẻ bắt trùng y hệt; embedding chỉ dùng cho trùng ngữ nghĩa |
 | Case 09 | Dữ liệu cũ (stale) | Incremental ingest (nền chung với Case 04) | Cập nhật có kiểm soát thay vì nạp đè mù |

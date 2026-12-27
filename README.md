@@ -5,12 +5,12 @@
 [![Python](https://img.shields.io/badge/python-3.11-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Docker](https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
 [![CUDA](https://img.shields.io/badge/CUDA-GPU%20accelerated-76B900?logo=nvidia&logoColor=white)](app/device.py)
-[![Tests](https://img.shields.io/badge/tests-165%20passed-brightgreen)](docs/engineering/reports/technical-reports/hardware-upgrade-benchmark-report.md)
+[![Tests](https://img.shields.io/badge/tests-202%20passed-brightgreen)](docs/engineering/reports/technical-reports/hardware-upgrade-benchmark-report.md)
 [![Recall@4](https://img.shields.io/badge/Recall%404-97.7%25-blue)](docs/engineering/reports/technical-reports/hardware-upgrade-benchmark-report.md)
 [![License: MIT](https://img.shields.io/github/license/nguyenkhang-1902/rag-chatbot-document-QA)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/nguyenkhang-1902/rag-chatbot-document-QA)](https://github.com/nguyenkhang-1902/rag-chatbot-document-QA/commits/master)
 
-RAG chatbot hỏi-đáp trên tài liệu nội bộ (`.md` / `.docx` / `.pdf`), chạy hoàn toàn local — không phụ thuộc API bên thứ ba trả phí/giới hạn quota. Stack: LangChain + Chroma + Ollama (Qwen2.5) + FastAPI + Streamlit, đóng gói phần app bằng Docker.
+RAG chatbot hỏi-đáp trên tài liệu nội bộ (`.md` / `.docx`), chạy hoàn toàn local — không phụ thuộc API bên thứ ba trả phí/giới hạn quota. Stack: LangChain + Chroma + Ollama (Qwen2.5) + FastAPI + Streamlit, đóng gói phần app bằng Docker.
 
 <details>
 <summary>Mục lục</summary>
@@ -68,7 +68,7 @@ Reranker mặc định **tắt** cho demo tương tác (`USE_RERANKER=false`) �
 
 Hai hướng tối ưu đã thử và **bị bác bỏ bằng dữ liệu**, giữ lại cấu hình đơn giản hơn: confidence-gated reranker (chậm hơn 4.2 lần mà recall không đổi) và LLM `qwen2.5:14b-instruct` (chậm hơn 2.9-4.2 lần mà không cho thấy chất lượng tốt hơn 7B).
 
-`165 passed, 4 skipped` trong `tests/` (test bị skip cần fixture/dữ liệu sinh từ script, xem mục Test bên dưới).
+`202 passed` trong `tests/` trên máy phát triển. Bản clone mới: 201 passed, 1 failed — `test_dept_classifier.py` cần tài liệu mẫu trong `data/raw/`, thư mục này không commit.
 
 <p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
 
@@ -78,7 +78,7 @@ Hai hướng tối ưu đã thử và **bị bác bỏ bằng dữ liệu**, gi�
 
 ```mermaid
 flowchart TD
-    A["data/raw/*.md, *.docx, *.pdf"] --> B["pdf_loader / text_cleaner<br/>đọc PDF nhiều cột + scan ảnh OCR, dọn rác"]
+    A["data/raw/*.md, *.docx"] --> B["text_cleaner<br/>dọn rác, xoá boilerplate"]
     B --> C["metadata_schema, dept_classifier,<br/>dir_mismatch, title_mismatch<br/>tự suy metadata, cảnh báo sai thư mục/tiêu đề"]
     C --> D["injection_guard, pii_guard<br/>flag prompt injection, mask PII trước khi log"]
     D --> E["dedup<br/>exact-hash + semantic embedding"]
@@ -114,11 +114,15 @@ flowchart TD
 
 **Bảo mật (OWASP LLM01).** Hai lớp phòng thủ prompt injection gián tiếp: `injection_guard.py` quét pattern chỉ thị ẩn lúc ingest (flag, không tự động chặn), và prompt template bọc context trong `<context>` kèm chỉ dẫn rõ ràng coi nội dung là dữ liệu tham khảo, không phải chỉ thị. `pii_guard.py` quét email/SĐT/CCCD lúc ingest, mask trước khi ghi log.
 
-**Data quality pipeline.** 12 case xử lý dữ liệu đầu vào thực tế, mỗi case có code + test riêng (`docs/engineering/reports/case-studies/`): dữ liệu rác, thiếu metadata, sai thư mục, volume lớn, định dạng khó đọc cho LLM (PDF nhiều cột/scan ảnh), tài liệu lỗi, trùng lặp, tên file không khớp nội dung, mâu thuẫn nội dung giữa tài liệu.
+**Data quality pipeline.** 12 case xử lý dữ liệu đầu vào thực tế được ghi lại (`docs/engineering/reports/case-studies/`): dữ liệu rác, thiếu metadata, sai thư mục, volume lớn, tài liệu lỗi, trùng lặp, tên file không khớp nội dung, mâu thuẫn nội dung giữa tài liệu — hiện chỉ hỗ trợ `.md`/`.docx`; case xử lý PDF (case-06) đã gỡ code do dữ liệu thật của dự án không dùng PDF, giữ lại report làm tư liệu.
 
 **Serving.** Streaming response (giảm time-to-first-token), FastAPI tách biệt UI để test độc lập, GPU-accelerate embedding/reranker qua `app/device.py` (tự fallback CPU nếu không có CUDA).
 
-**An toàn khi ingest song song với serving.** Ingest chạy ở tiến trình riêng, không cần dừng chatbot: chunk mới được thêm trước rồi mới xoá chunk cũ (tránh khoảng trống không tìm thấy tài liệu ở cả 2 bản), endpoint `POST /admin/reindex` để pipeline ingest báo cho server đang chạy làm mới BM25 index và xoá semantic cache — tránh trả lời theo dữ liệu đã lỗi thời.
+**An toàn khi ingest song song với serving.** Ingest chạy ở tiến trình riêng, không cần dừng chatbot: chunk mới được thêm trước rồi mới xoá chunk cũ (tránh khoảng trống không tìm thấy tài liệu ở cả 2 bản), endpoint `POST /admin/reindex` để pipeline ingest báo cho server đang chạy làm mới BM25 index và xoá semantic cache — tránh trả lời theo dữ liệu đã lỗi thời. Dùng [scripts/ingest_and_reindex.py](scripts/ingest_and_reindex.py) để gộp 2 bước ingest + reindex thành 1 lệnh, tránh quên gọi. Đặt `ADMIN_API_KEY` trong `.env` để yêu cầu header `X-Admin-Api-Key` khi gọi endpoint này (mặc định không bật, endpoint mở).
+
+**Backup định kỳ Chroma.** [scripts/backup_chroma.py](scripts/backup_chroma.py) copy toàn bộ thư mục Chroma persist ra nơi khác — `chroma.sqlite3` qua SQLite Online Backup API (an toàn khi server đang đọc/ghi cùng lúc), các file `.bin`/`.pickle` (segment HNSW) qua copy trực tiếp. Tự xoá bớt bản cũ nhất khi vượt `--keep` (mặc định giữ 7 bản). Chạy tay: `python scripts/backup_chroma.py --dest /đường/dẫn/khác`; đặt lịch định kỳ qua cron/Task Scheduler/n8n (chưa tự động hoá trong repo).
+
+**Giới hạn context đưa vào prompt.** `format_docs()` (xem `app/chain.py::_fit_context_to_budget`) ước tính số token của context trước khi đưa vào prompt, tự cắt bớt chunk ít liên quan nhất (giữ ít nhất 1 chunk) nếu vượt `OLLAMA_NUM_CTX`, kèm log warning — tránh Ollama tự cắt âm thầm phía model.
 
 <p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
 
@@ -127,7 +131,6 @@ flowchart TD
 - [Ollama](https://ollama.com) cài trên máy (chạy native, không nằm trong Docker)
 - Docker + Docker Compose
 - Python 3.11 (để chạy script ingest ngoài Docker)
-- [Tesseract OCR](https://github.com/UB-Mannheim/tesseract/wiki) — chỉ cần cho PDF dạng scan ảnh
 
 <p align="right">(<a href="#readme-top">về đầu trang</a>)</p>
 
@@ -141,7 +144,7 @@ ollama pull qwen2.5:7b-instruct
 # 2. Cài dependency Python (để chạy ingest)
 pip install -r requirements/base.txt
 
-# 3. Copy tài liệu vào data/raw/ (.md, .docx, .pdf), rồi ingest
+# 3. Copy tài liệu vào data/raw/ (.md, .docx), rồi ingest
 python -m app.ingest data/raw
 
 # 4. Chạy app (FastAPI + Streamlit) bằng Docker
@@ -160,7 +163,7 @@ pip install -r requirements/base.txt
 python -m pytest -v
 
 # Benchmark Recall@4/MRR thật (cần Ollama + BGE-m3 + reranker chạy sẵn)
-pip install -r requirements/quality-test.txt
+pip install datasets
 python scripts/fetch_zalo_legal_corpus.py --out data/raw/legal_real --subset-size 2000
 python scripts/eval_zalo_recall.py
 

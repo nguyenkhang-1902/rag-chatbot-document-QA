@@ -23,7 +23,7 @@
 
 ## 1. Dự án này là gì? Giải quyết vấn đề gì?
 
-Đây là một **chatbot hỏi–đáp trên tài liệu nội bộ**. Bạn đưa cho nó một đống tài liệu (`.md`, `.docx`, `.pdf` — ví dụ quy định công ty, văn bản luật), rồi hỏi bằng tiếng Việt/tiếng Anh, và nó **trả lời dựa đúng trên nội dung tài liệu đó, có trích dẫn nguồn** (chỉ rõ câu trả lời lấy từ file nào).
+Đây là một **chatbot hỏi–đáp trên tài liệu nội bộ**. Bạn đưa cho nó một đống tài liệu (`.md`, `.docx` — ví dụ quy định công ty, văn bản luật), rồi hỏi bằng tiếng Việt/tiếng Anh, và nó **trả lời dựa đúng trên nội dung tài liệu đó, có trích dẫn nguồn** (chỉ rõ câu trả lời lấy từ file nào).
 
 Điểm đặc biệt: **chạy hoàn toàn trên máy của bạn (local)** — không gọi API trả phí của OpenAI/Google, không gửi dữ liệu ra ngoài, không lo hết quota.
 
@@ -75,7 +75,7 @@ Toàn bộ hệ thống chỉ gồm **2 giai đoạn tách biệt**. Hiểu đư
 flowchart LR
     subgraph INGEST["GIAI ĐOẠN 1 — INGEST (chuẩn bị, chạy trước, offline)"]
         direction TB
-        A["Tài liệu thô<br/>.md / .docx / .pdf"] --> B["Dọn dẹp + gắn nhãn<br/>+ kiểm tra chất lượng"]
+        A["Tài liệu thô<br/>.md / .docx"] --> B["Dọn dẹp + gắn nhãn<br/>+ kiểm tra chất lượng"]
         B --> C["Cắt nhỏ thành 'chunk'"]
         C --> D["Biến mỗi chunk thành 'vector số'<br/>(embedding)"]
         D --> E[("Kho vector<br/>ChromaDB")]
@@ -154,7 +154,7 @@ Chạy bằng: `python -m app.ingest data/raw`. Toàn bộ logic nằm ở [`app
 
 ```mermaid
 flowchart TD
-    A["data/raw/*.md, *.docx, *.pdf"] --> B["Đọc file + dọn rác<br/>(pdf_loader, text_cleaner)"]
+    A["data/raw/*.md, *.docx"] --> B["Đọc file + dọn rác<br/>(text_cleaner)"]
     B --> C["Tự suy metadata + cảnh báo bất thường<br/>(metadata_schema, dept_classifier,<br/>dir_mismatch, title_mismatch)"]
     C --> D["Quét an ninh<br/>(injection_guard, pii_guard)"]
     D --> E["Loại trùng lặp<br/>(dedup: 2 tầng)"]
@@ -165,7 +165,7 @@ flowchart TD
 
 Đi qua từng trạm:
 
-**Trạm 1 — Đọc & dọn rác.** File PDF nhiều cột hoặc PDF scan (ảnh) rất khó đọc → [`app/pdf_loader.py`](../../app/pdf_loader.py) xử lý (kể cả OCR — nhận dạng chữ trong ảnh). Sau đó [`app/text_cleaner.py`](../../app/text_cleaner.py) dọn "rác": menu điều hướng, footer, banner cookie, ký tự thừa — những thứ làm nhiễu.
+**Trạm 1 — Đọc & dọn rác.** [`app/text_cleaner.py`](../../app/text_cleaner.py) dọn "rác": menu điều hướng, footer, banner cookie, ký tự thừa — những thứ làm nhiễu. (Dự án từng có `pdf_loader.py` xử lý PDF nhiều cột + OCR cho PDF scan ảnh, nhưng đã gỡ vì dữ liệu thật của dự án chỉ có `.md`/`.docx` — xem `docs/engineering/reports/case-studies/case-06-dinh-dang-kem-cho-llm.md` để hiểu vấn đề đã giải quyết lúc đó.)
 
 **Trạm 2 — Gắn nhãn (metadata) tự động.** Metadata là "thông tin về tài liệu" (thuộc phòng ban nào, đường dẫn nào...). [`app/metadata_schema.py`](../../app/metadata_schema.py) tự suy metadata từ cấu trúc thư mục. [`app/dept_classifier.py`](../../app/dept_classifier.py) đoán tài liệu thuộc phòng ban nào dựa trên từ khoá; [`app/dir_mismatch.py`](../../app/dir_mismatch.py) và [`app/title_mismatch.py`](../../app/title_mismatch.py) **cảnh báo** nếu file bị đặt sai thư mục hoặc tên file không khớp nội dung.
 
@@ -263,7 +263,6 @@ Thư mục `app/` — mỗi file một nhiệm vụ rõ ràng:
 |---|---|---|
 | [`config.py`](../../app/config.py) | Mọi cấu hình (model, top-k, bật/tắt hybrid/reranker/cache) | Cả hai |
 | [`ingest.py`](../../app/ingest.py) | Dây chuyền nạp tài liệu, gọi tất cả module bên dưới | Ingest |
-| [`pdf_loader.py`](../../app/pdf_loader.py) | Đọc PDF nhiều cột / PDF scan (OCR) | Ingest |
 | [`text_cleaner.py`](../../app/text_cleaner.py) | Dọn rác (menu, footer, banner...) | Ingest |
 | [`metadata_schema.py`](../../app/metadata_schema.py) | Tự suy metadata từ đường dẫn | Ingest |
 | [`dept_classifier.py`](../../app/dept_classifier.py) | Đoán phòng ban theo từ khoá | Ingest |

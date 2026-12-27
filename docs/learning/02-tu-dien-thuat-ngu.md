@@ -244,7 +244,7 @@ Kỹ thuật phát hiện tài liệu **gần giống** (không hẳn y hệt) �
 Thông tin mô tả về tài liệu (phòng ban, đường dẫn, nguồn...), không phải nội dung chính. 🔗 `app/metadata_schema.py`.
 
 **OCR (Optical Character Recognition — Nhận dạng ký tự quang học)**
-Trích chữ từ ảnh (ví dụ PDF là ảnh scan). 🔗 `app/pdf_loader.py` (dùng Tesseract OCR).
+Trích chữ từ ảnh (ví dụ PDF là ảnh scan). Khái niệm chung, hiện dự án không dùng (dữ liệu thật chỉ `.md`/`.docx`, không có PDF scan ảnh).
 
 **Boilerplate (Nội dung rác lặp lại)**
 Phần lặp không mang thông tin: menu, footer, banner cookie. 🔗 `app/text_cleaner.py` loại bỏ.
@@ -296,7 +296,7 @@ Docker đóng gói ứng dụng vào "container" để chạy giống nhau mọi
 Một "địa chỉ" của API để gọi tới, ví dụ `POST /chat`. 🔗 Định nghĩa trong `app/api.py`.
 
 **Tesseract OCR**
-Công cụ OCR mã nguồn mở, dùng cho PDF scan ảnh. Chỉ cần cài khi có loại PDF này.
+Công cụ OCR mã nguồn mở, dùng cho PDF scan ảnh. Hiện dự án không dùng (không có dependency này nữa).
 
 ---
 
