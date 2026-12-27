@@ -5,6 +5,11 @@ class Settings(BaseSettings):
 
     chroma_path: str = "chroma_db"
     chroma_collection: str = "documents"
+    # CANH BAO: doi gia tri nay bat buoc phai chay lai `ingest(force=True)`
+    # (hoac `python -m app.ingest data/raw --force`) de re-embed TOAN BO du
+    # lieu - vector cu (tinh tu model CU) khong so sanh duoc voi vector moi,
+    # tron lan 2 khong gian embedding se lam retrieval sai lech ma khong co
+    # loi bao. Xem canh bao runtime tuong ung o app/vectorstore.py::get_embeddings().
     embedding_model: str = "BAAI/bge-m3"
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:7b-instruct"
@@ -42,5 +47,14 @@ class Settings(BaseSettings):
     use_semantic_cache: bool = True
     semantic_cache_threshold: float = 0.95
     semantic_cache_max_entries: int = 500
+    # Luoi an toan thu 2 (xem app/semantic_cache.py) - None = tat TTL, giu
+    # hanh vi cu (chi het han khi max_entries day hoac clear_semantic_cache()).
+    semantic_cache_ttl_seconds: float | None = 4 * 60 * 60
+
+    # Xac thuc co ban cho endpoint quan tri POST /admin/reindex (xem
+    # app/api.py) qua header X-Admin-Api-Key. None = TAT (endpoint mo, giu
+    # hanh vi cu cho dev/test khong can setup them) - dat gia tri qua .env
+    # (ADMIN_API_KEY=...) khi trien khai that, tranh ai cung goi duoc.
+    admin_api_key: str | None = None
 
 settings = Settings()

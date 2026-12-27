@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from app.semantic_cache import SemanticCache
 
 # Vector 3 chieu dung sao (cung quy uoc voi test_dedup.py/test_conflict_detection.py)
@@ -62,6 +64,48 @@ def test_put_respects_max_entries_fifo_eviction():
     cache.put("quy trình duyệt chi phí công tác", {"v": 3})
 
     assert len(cache) == 2
+
+
+def test_put_evicts_least_recently_used_entry_not_oldest_inserted():
+    """LRU (2026-09-18): entry vua duoc get() HIT phai duoc giu lai uu
+    tien hon, du no duoc them vao TRUOC entry khac chua bao gio duoc hoi
+    lai - khac FIFO cu (chi nhin thu tu them vao, khong quan tam co dung
+    lai hay khong)."""
+    cache = _build_cache(max_entries=2)
+    cache.put("nghỉ phép bao nhiêu ngày một năm", {"v": "A"})  # them truoc
+    cache.put("quy trình duyệt chi phí công tác", {"v": "B"})  # them sau, khong bao gio duoc hoi lai
+
+    assert cache.get("nghỉ phép bao nhiêu ngày một năm") == {"v": "A"}  # A duoc "dung lai" -> thanh MRU
+
+    cache.put("a", {"v": "C"})  # vuot max_entries=2 -> FIFO se loai A (cu nhat), LRU phai loai B
+
+    assert cache.get("nghỉ phép bao nhiêu ngày một năm") == {"v": "A"}  # A van con
+    assert cache.get("quy trình duyệt chi phí công tác") is None  # B da bi loai
+
+
+def test_get_returns_none_after_ttl_expires():
+    fake_time = {"t": 1_000.0}
+    with patch("app.semantic_cache.time.monotonic", lambda: fake_time["t"]):
+        cache = _build_cache(ttl_seconds=10)
+        cache.put("nghỉ phép bao nhiêu ngày một năm", {"answer": "12 ngày"})
+
+        fake_time["t"] += 5
+        assert cache.get("nghỉ phép bao nhiêu ngày một năm") == {"answer": "12 ngày"}  # chua het TTL
+
+        fake_time["t"] += 6  # tong 11s > ttl_seconds=10
+        assert cache.get("nghỉ phép bao nhiêu ngày một năm") is None  # da het han, coi nhu MISS
+        assert len(cache) == 0  # entry het han bi don don (prune) khoi cache
+
+
+def test_ttl_none_disables_expiry():
+    fake_time = {"t": 1_000.0}
+    with patch("app.semantic_cache.time.monotonic", lambda: fake_time["t"]):
+        cache = _build_cache(ttl_seconds=None)
+        cache.put("nghỉ phép bao nhiêu ngày một năm", {"answer": "12 ngày"})
+
+        fake_time["t"] += 10_000_000  # rat lau sau, van khong het han vi TTL tat
+
+        assert cache.get("nghỉ phép bao nhiêu ngày một năm") == {"answer": "12 ngày"}
 
 
 def test_clear_empties_cache():

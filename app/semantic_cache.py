@@ -22,10 +22,17 @@ phai chuyen sang backend ngoai (Redis...) - chua can o quy mo hien tai.
 """
 from __future__ import annotations
 
+import time
+
 from app.conflict_detection import _cosine_similarity
 
 DEFAULT_THRESHOLD = 0.95
 DEFAULT_MAX_ENTRIES = 500
+# Luoi an toan thu 2 (2026-09-18): tu dong het han sau N giay ke ca khong ai
+# chu dong xoa - phong truong hop co duong cap nhat du lieu nao do quen goi
+# clear_semantic_cache(). 4 tieng ~ 1 ca lam viec, du ngan de khong tra loi
+# qua cu, du dai de van huong loi cache trong ngay.
+DEFAULT_TTL_SECONDS: float | None = 4 * 60 * 60
 
 
 class SemanticCache:
@@ -34,36 +41,58 @@ class SemanticCache:
         embeddings,
         threshold: float = DEFAULT_THRESHOLD,
         max_entries: int = DEFAULT_MAX_ENTRIES,
+        ttl_seconds: float | None = DEFAULT_TTL_SECONDS,
     ):
         self.embeddings = embeddings
         self.threshold = threshold
         self.max_entries = max_entries
-        self._entries: list[tuple[list[float], str, dict]] = []  # (vector, question, payload)
+        self.ttl_seconds = ttl_seconds
+        # (vector, question, payload, cached_at) - cached_at dung
+        # time.monotonic() (khong bi anh huong boi chinh gio he thong),
+        # CO Y giu nguyen khi entry duoc dua ve cuoi list luc LRU-hit (TTL
+        # tinh theo luc DUA VAO cache, khong "lam moi" theo luc duoc hoi
+        # lai - muc dich la phat hien du lieu goc co the da doi, khong phai
+        # do do "hot" cua cau hoi).
+        self._entries: list[tuple[list[float], str, dict, float]] = []
+
+    def _prune_expired(self) -> None:
+        if self.ttl_seconds is None or not self._entries:
+            return
+        cutoff = time.monotonic() - self.ttl_seconds
+        self._entries = [e for e in self._entries if e[3] >= cutoff]
 
     def get(self, question: str) -> dict | None:
         """Tra ve payload da cache neu co cau hoi cu ĐỦ giong ve ngu nghia
-        (similarity > threshold), nguoc lai None (cache miss). Neu co
-        NHIEU entry vuot threshold, chon entry co similarity CAO NHAT."""
+        (similarity > threshold) VA chua het TTL, nguoc lai None (cache
+        miss). Neu co NHIEU entry vuot threshold, chon entry co similarity
+        CAO NHAT. Cache HIT dua entry do ve CUOI danh sach (LRU: danh dau
+        vua duoc dung, song eviction trong put())."""
+        self._prune_expired()
         if not self._entries:
             return None
         vec = self.embeddings.embed_query(question)
         best_score = -1.0
-        best_payload = None
-        for cached_vec, _cached_question, payload in self._entries:
+        best_idx = None
+        for i, (cached_vec, _cached_question, _payload, _cached_at) in enumerate(self._entries):
             score = _cosine_similarity(vec, cached_vec)
             if score > best_score:
                 best_score = score
-                best_payload = payload
+                best_idx = i
         if best_score > self.threshold:
-            return best_payload
+            entry = self._entries.pop(best_idx)
+            self._entries.append(entry)
+            return entry[2]
         return None
 
     def put(self, question: str, payload: dict) -> None:
-        """Luu cau tra loi moi vao cache. Loai bo entry CU NHAT (FIFO don
-        gian) khi vuot max_entries - chua can chien luoc eviction thong
-        minh hon (LRU/LFU) o quy mo serving hien tai cua project."""
+        """Luu cau tra loi moi vao cache. Loai bo entry LRU (Least Recently
+        Used - lau nhat CHUA duoc hoi lai, khac FIFO cu chi nhin thoi gian
+        THEM VAO) khi vuot max_entries - entry hay duoc hoi lai da duoc dua
+        ve cuoi list o get(), nen entry o dau list luon la entry it dung
+        nhat."""
+        self._prune_expired()
         vec = self.embeddings.embed_query(question)
-        self._entries.append((vec, question, payload))
+        self._entries.append((vec, question, payload, time.monotonic()))
         if len(self._entries) > self.max_entries:
             self._entries.pop(0)
 

@@ -59,6 +59,60 @@ def test_build_chain_returns_answer_and_context():
     assert result["answer"] == "Nhân viên được nghỉ 12 ngày/năm."
     assert result["context"] == fake_docs
 
+def _make_docs(n: int, content_len: int = 100) -> list:
+    return [
+        Document(page_content="X" * content_len, metadata={"source": f"d{i}.md"})
+        for i in range(n)
+    ]
+
+def test_fit_context_to_budget_keeps_all_docs_when_under_budget():
+    docs = _make_docs(3)
+    kept = chain_module._fit_context_to_budget(docs, "câu hỏi", num_ctx=100_000)
+    assert kept == docs
+
+def test_fit_context_to_budget_drops_least_relevant_chunks_when_over_budget():
+    """docs da duoc retriever/reranker sap xep GIAM DAN do lien quan - ham
+    phai cat tu CUOI (chunk it lien quan nhat), giu nguyen thu tu phan con
+    lai. 3 doc "d{i}.md" noi dung 100 ky tu: format_docs() dai 325 ky tu
+    (~81 token uoc tinh), 2 doc dau dai 216 ky tu (~54 token). Chon
+    PROMPT_TEMPLATE_OVERHEAD_TOKENS(300) + COMPLETION_RESERVE_TOKENS(512)
+    + num_ctx=872, cau hoi rong -> ngan sach con lai cho context = 60 token,
+    du de giu 2 doc (54 <= 60) nhung khong du cho 3 doc (81 > 60)."""
+    docs = _make_docs(3)
+    kept = chain_module._fit_context_to_budget(docs, "", num_ctx=872)
+    assert kept == docs[:2]
+
+def test_fit_context_to_budget_always_keeps_at_least_one_chunk():
+    docs = _make_docs(3)
+    kept = chain_module._fit_context_to_budget(docs, "", num_ctx=0)
+    assert len(kept) == 1
+    assert kept[0] == docs[0]
+
+def test_fit_context_to_budget_logs_warning_only_when_truncating(caplog):
+    docs = _make_docs(3)
+
+    with caplog.at_level("WARNING", logger="app.chain"):
+        chain_module._fit_context_to_budget(docs, "câu hỏi", num_ctx=100_000)
+    assert caplog.records == []
+
+    with caplog.at_level("WARNING", logger="app.chain"):
+        chain_module._fit_context_to_budget(docs, "", num_ctx=872)
+    assert any("vuot ngan sach" in r.getMessage() for r in caplog.records)
+
+def test_build_chain_truncates_context_when_over_budget(monkeypatch):
+    docs = _make_docs(3)
+    monkeypatch.setattr(chain_module.settings, "ollama_num_ctx", 872)
+    fake_retriever = RunnableLambda(lambda q: docs)
+    fake_llm = FakeListLLM(responses=["ok"])
+
+    chain = build_chain(fake_retriever, fake_llm)
+    result = chain.invoke("")
+
+    # context tra ve phai la ban DA CAT (khop voi nhung gi that su dua vao
+    # prompt) - de sources tinh tu day (xem answer()) khong trich dan
+    # nham chunk da bi loai.
+    assert result["context"] == docs[:2]
+
 def test_answer_returns_sorted_unique_sources(monkeypatch):
     fake_docs = [
         Document(page_content="a", metadata={"source": "hr/leave.md"}),
@@ -514,6 +568,25 @@ def test_prepare_stream_answer_returns_sources_before_generator_consumed(tmp_pat
 
     assert sources == ["a.md"]  # co san TRUOC khi dung toi generator
     assert "".join(generator) == "Trả lời stream"
+
+
+def test_prepare_stream_answer_truncates_context_when_over_budget(monkeypatch):
+    """Cung 1 logic _fit_context_to_budget() voi build_chain() (xem
+    test_build_chain_truncates_context_when_over_budget) - sources tra ve
+    phai khop voi chunk THAT SU con lai sau khi cat, khong phai toan bo
+    chunk retriever tra ve ban dau."""
+    from app.chain import prepare_stream_answer
+
+    docs = _make_docs(3)
+    monkeypatch.setattr(settings, "use_semantic_cache", False)
+    monkeypatch.setattr(settings, "ollama_num_ctx", 872)
+    monkeypatch.setattr(chain_module, "get_vectorstore", lambda: object())
+    monkeypatch.setattr(chain_module, "get_retriever", lambda store: RunnableLambda(lambda q: docs))
+    monkeypatch.setattr(chain_module, "get_llm", lambda: FakeListLLM(responses=["ok"]))
+
+    sources, _generator = prepare_stream_answer("")
+
+    assert sources == ["d0.md", "d1.md"]  # d2.md bi cat vi vuot ngan sach context
 
 
 def test_prepare_stream_answer_cache_hit_skips_retrieval_and_reuses_cached_sources(tmp_path, monkeypatch):

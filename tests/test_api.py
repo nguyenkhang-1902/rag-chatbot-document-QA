@@ -2,6 +2,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.api import app
+from app.config import settings
 
 client = TestClient(app)
 
@@ -71,5 +72,32 @@ def test_admin_reindex_refreshes_bm25_and_clears_semantic_cache():
 
     assert resp.status_code == 200
     assert resp.json() == {"status": "reindexed"}
+    mock_refresh.assert_called_once()
+    mock_clear.assert_called_once()
+
+def test_admin_reindex_rejects_missing_key_when_auth_enabled(monkeypatch):
+    monkeypatch.setattr(settings, "admin_api_key", "s3cret")
+    with patch("app.api.refresh_bm25_corpus") as mock_refresh:
+        resp = client.post("/admin/reindex")
+
+    assert resp.status_code == 401
+    mock_refresh.assert_not_called()
+
+def test_admin_reindex_rejects_wrong_key_when_auth_enabled(monkeypatch):
+    monkeypatch.setattr(settings, "admin_api_key", "s3cret")
+    with patch("app.api.refresh_bm25_corpus") as mock_refresh:
+        resp = client.post("/admin/reindex", headers={"X-Admin-Api-Key": "wrong"})
+
+    assert resp.status_code == 401
+    mock_refresh.assert_not_called()
+
+def test_admin_reindex_accepts_correct_key_when_auth_enabled(monkeypatch):
+    monkeypatch.setattr(settings, "admin_api_key", "s3cret")
+    with patch("app.api.refresh_bm25_corpus") as mock_refresh, patch(
+        "app.api.clear_semantic_cache"
+    ) as mock_clear:
+        resp = client.post("/admin/reindex", headers={"X-Admin-Api-Key": "s3cret"})
+
+    assert resp.status_code == 200
     mock_refresh.assert_called_once()
     mock_clear.assert_called_once()

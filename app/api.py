@@ -1,11 +1,26 @@
-from fastapi import FastAPI
+import secrets
+
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.chain import answer as chain_answer
 from app.chain import clear_semantic_cache, prepare_stream_answer, refresh_bm25_corpus
+from app.config import settings
 
 app = FastAPI(title="RAG Chatbot Simple")
+
+
+def _verify_admin_api_key(x_admin_api_key: str | None = Header(default=None)) -> None:
+    """Xac thuc co ban cho endpoint quan tri qua header X-Admin-Api-Key -
+    chi bat khi settings.admin_api_key duoc cau hinh (None = tat, giu hanh
+    vi cu cho dev/test khong can setup them). Dung secrets.compare_digest
+    (constant-time) thay vi == de tranh timing attack (thoi gian so sanh
+    string thuong lo ra it nhieu ky tu dau da khop hay chua)."""
+    if settings.admin_api_key is None:
+        return
+    if x_admin_api_key is None or not secrets.compare_digest(x_admin_api_key, settings.admin_api_key):
+        raise HTTPException(status_code=401, detail="Thieu hoac sai X-Admin-Api-Key")
 
 class ChatRequest(BaseModel):
     question: str
@@ -42,7 +57,7 @@ def chat_stream(request: ChatRequest):
         headers={"X-Sources": ",".join(sources)},
     )
 
-@app.post("/admin/reindex")
+@app.post("/admin/reindex", dependencies=[Depends(_verify_admin_api_key)])
 def reindex():
     """Goi TU BEN NGOAI (qua HTTP) sau khi app/ingest.py::ingest() chay xong
     - ingest la 1 tien trinh CLI rieng (`python -m app.ingest`), KHONG chia

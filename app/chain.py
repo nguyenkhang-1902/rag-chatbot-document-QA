@@ -1,3 +1,5 @@
+import logging
+
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables import RunnableLambda, RunnableParallel, RunnablePassthrough
@@ -8,6 +10,8 @@ from app.hybrid_retriever import build_bm25_corpus, dense_search_with_scores, hy
 from app.reranker import Reranker
 from app.semantic_cache import SemanticCache
 from app.vectorstore import get_vectorstore
+
+logger = logging.getLogger(__name__)
 
 # Rui ro bao mat (xem risk-assessment-report.md muc 4 - indirect prompt
 # injection, OWASP LLM01): neu 1 chunk duoc retrieve chua chi thi an (vd
@@ -57,6 +61,46 @@ _reranker_cache: dict = {"instance": None, "model_name": None}
 def format_docs(docs: list) -> str:
     """Ghép nội dung chunk kèm nguồn để đưa vào prompt, phục vụ trích dẫn."""
     return "\n\n".join(f"[{doc.metadata.get('source', '?')}] {doc.page_content}" for doc in docs)
+
+
+# Uoc luong tho ~4 ky tu/token (kinh nghiem pho bien qua BPE tokenizer, ca
+# tieng Anh lan tieng Viet co dau) - KHONG chinh xac tuyet doi (can tokenizer
+# that de dem dung), nhung du re va du nhanh de canh bao SOM truoc khi vuot
+# ollama_num_ctx, khong can tai tokenizer that chi de dem.
+CHARS_PER_TOKEN_ESTIMATE = 4
+# Tru hao cho phan PROMPT co dinh (huong dan he thong trong PROMPT template)
+# + phan danh cho LLM SINH cau tra loi (completion) - khong duoc danh het
+# num_ctx cho context, neu khong se khong con cho de sinh token nao.
+PROMPT_TEMPLATE_OVERHEAD_TOKENS = 300
+COMPLETION_RESERVE_TOKENS = 512
+
+
+def _fit_context_to_budget(docs: list, question: str, num_ctx: int) -> list:
+    """Cat bot chunk co do lien quan THAP NHAT (cuoi danh sach - docs da
+    duoc retriever/reranker sap xep GIAM DAN do lien quan) neu tong do dai
+    uoc tinh (context + phan tru hao cho prompt co dinh/cau hoi/completion)
+    VUOT settings.ollama_num_ctx. Tranh de Ollama tu cat AM THAM khi prompt
+    qua dai - hanh vi cat cua no khong ro rang (co the mat huong dan he
+    thong o DAU prompt thay vi chi mat chunk it quan trong nhat o CUOI).
+    Log warning khi thuc su phai cat; luon giu it nhat 1 chunk du ban than
+    no co the van vuot ngan sach (tot hon la khong con context nao)."""
+    budget_tokens = (
+        num_ctx
+        - PROMPT_TEMPLATE_OVERHEAD_TOKENS
+        - COMPLETION_RESERVE_TOKENS
+        - len(question) // CHARS_PER_TOKEN_ESTIMATE
+    )
+    kept = list(docs)
+    while len(kept) > 1 and len(format_docs(kept)) // CHARS_PER_TOKEN_ESTIMATE > budget_tokens:
+        kept = kept[:-1]
+    if len(kept) < len(docs):
+        logger.warning(
+            "Context uoc tinh vuot ngan sach ollama_num_ctx=%d (con lai ~%d token cho "
+            "context sau khi tru prompt+completion) - da cat bot %d/%d chunk it lien "
+            "quan nhat truoc khi dua vao prompt.",
+            num_ctx, budget_tokens, len(docs) - len(kept), len(docs),
+        )
+    return kept
 
 
 def get_llm() -> ChatOllama:
@@ -174,6 +218,7 @@ def _get_semantic_cache(store):
             embeddings,
             threshold=settings.semantic_cache_threshold,
             max_entries=settings.semantic_cache_max_entries,
+            ttl_seconds=settings.semantic_cache_ttl_seconds,
         )
     return _semantic_cache_holder["cache"]
 
@@ -201,8 +246,20 @@ def clear_semantic_cache() -> None:
 
 def build_chain(retriever, llm):
     """LCEL chain: retrieve 1 lần, trả về {'context', 'question', 'answer'} để vừa sinh
-    câu trả lời vừa lấy được nguồn trích dẫn mà không phải gọi retriever 2 lần."""
-    return RunnableParallel(context=retriever, question=RunnablePassthrough()) | RunnablePassthrough.assign(
+    câu trả lời vừa lấy được nguồn trích dẫn mà không phải gọi retriever 2 lần.
+
+    'context' đã được _fit_context_to_budget() cắt bớt (nếu cần) TRƯỚC khi
+    trả ra ngoài - nguồn trích dẫn (tính từ result["context"], xem answer())
+    nhờ vậy khớp đúng với những chunk THẬT SỰ được đưa vào prompt, không
+    citation chunk đã bị cắt bỏ."""
+
+    def _retrieve(question: str) -> list:
+        docs = retriever.invoke(question)
+        return _fit_context_to_budget(docs, question, settings.ollama_num_ctx)
+
+    return RunnableParallel(
+        context=RunnableLambda(_retrieve), question=RunnablePassthrough()
+    ) | RunnablePassthrough.assign(
         answer=(
             (lambda x: {"context": format_docs(x["context"]), "question": x["question"]})
             | PROMPT
@@ -268,6 +325,7 @@ def prepare_stream_answer(question: str):
 
     retriever = get_retriever(store)
     docs = retriever.invoke(question)
+    docs = _fit_context_to_budget(docs, question, settings.ollama_num_ctx)
     sources = sorted({doc.metadata.get("source", "?") for doc in docs})
 
     def _gen():
