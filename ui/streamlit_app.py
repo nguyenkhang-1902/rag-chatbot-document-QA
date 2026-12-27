@@ -1,4 +1,6 @@
 import os
+from urllib.parse import unquote
+
 import requests
 import streamlit as st
 
@@ -59,7 +61,7 @@ if question:
                 placeholder.markdown("".join(answer_parts) + " ▌")
 
             answer = "".join(answer_parts)
-            sources_list = [s for s in sources_header.split(",") if s]
+            sources_list = [unquote(s) for s in sources_header.split(",") if s]
             sources = ", ".join(sources_list) if sources_list else "không có"
             content = f"{answer}\n\n*Nguồn: {sources}*"
         except requests.RequestException as exc:

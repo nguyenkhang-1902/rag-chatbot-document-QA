@@ -1,4 +1,6 @@
 from unittest.mock import patch
+from urllib.parse import quote
+
 from streamlit.testing.v1 import AppTest
 
 
@@ -47,3 +49,15 @@ def test_chat_flow_shows_no_sources_when_header_empty():
 
     last_message = at.chat_message[-1].markdown[-1].value
     assert "không có" in last_message
+
+
+def test_chat_flow_decodes_vietnamese_source_names():
+    at = AppTest.from_file("ui/streamlit_app.py")
+    at.run()
+
+    header = ",".join(quote(n) for n in ["Nghị định 1.md", "Lương, thưởng.md"])
+    fake_response = FakeStreamResponse(["Trả lời."], headers={"X-Sources": header})
+    with patch("ui.streamlit_app.requests.post", return_value=fake_response):
+        at.chat_input[0].set_value("Câu hỏi bất kỳ?").run()
+
+    assert "*Nguồn: Nghị định 1.md, Lương, thưởng.md*" in at.chat_message[-1].markdown[-1].value

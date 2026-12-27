@@ -1,4 +1,6 @@
 from unittest.mock import patch
+from urllib.parse import unquote
+
 from fastapi.testclient import TestClient
 
 from app.api import app
@@ -52,6 +54,19 @@ def test_chat_stream_sources_header_joins_multiple_sources_with_comma():
         resp = client.post("/chat/stream", json={"question": "Câu hỏi bất kỳ?"})
 
     assert resp.headers["x-sources"] == "a.md,b.md"
+
+def test_chat_stream_sources_header_survives_vietnamese_and_comma_names():
+    """HTTP header chi nhan latin-1: ten file co dau tung lam endpoint vang
+    UnicodeEncodeError. Dau phay trong ten cung khong duoc lam tach sai."""
+    names = ["Nghị định 1.md", "hr/Lương, thưởng.md", "100%.md"]
+    with patch(
+        "app.api.prepare_stream_answer",
+        return_value=(names, iter(["Trả lời."])),
+    ):
+        resp = client.post("/chat/stream", json={"question": "Câu hỏi bất kỳ?"})
+
+    assert resp.status_code == 200
+    assert [unquote(s) for s in resp.headers["x-sources"].split(",")] == names
 
 def test_chat_stream_sources_header_empty_when_no_sources():
     def _fake_chunks():

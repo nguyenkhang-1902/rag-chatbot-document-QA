@@ -1,4 +1,5 @@
 import secrets
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
@@ -44,7 +45,8 @@ def chat_stream(request: ChatRequest):
     toan bo cau tra loi xong (xem app/chain.py::prepare_stream_answer) -
     giam thoi gian nguoi dung nhin thay ky tu dau tien (TTFT).
 
-    Sources tra ve qua HTTP header "X-Sources" (chuoi CSV, vd "a.md,b.md")
+    Sources tra ve qua HTTP header "X-Sources" (chuoi CSV, vd "a.md,b.md",
+    tung ten duoc percent-encode vi header chi nhan latin-1 - client phai unquote)
     thay vi nhet vao body - header co san NGAY luc bat dau response (retrieval
     da chay xong truoc do trong prepare_stream_answer, chi phan sinh token
     la con lazy), nen client doc duoc nguon trich dan ma khong phai doi
@@ -54,7 +56,7 @@ def chat_stream(request: ChatRequest):
     return StreamingResponse(
         generator,
         media_type="text/plain",
-        headers={"X-Sources": ",".join(sources)},
+        headers={"X-Sources": ",".join(quote(s) for s in sources)},
     )
 
 @app.post("/admin/reindex", dependencies=[Depends(_verify_admin_api_key)])
